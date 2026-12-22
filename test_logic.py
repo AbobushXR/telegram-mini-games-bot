@@ -118,6 +118,25 @@ def test_snail_and_sessions():
     bot.add_player(sess, 2, "Bob")
     text = bot.render_snail(sess)
     assert "Ann" in text and "Bob" in text
+    # map-style board: border, finish, one coloured snail per player
+    assert "🟩" in text and "🏁" in text
+    assert "🔴" in text and "🔵" in text
+    rows = text.split("<pre>")[1].split("</pre>")[0].splitlines()
+    assert len(rows) == 8 and all(len(r) == 17 for r in rows)  # 17x8 emoji grid
+
+
+def test_tools():
+    assert len(bot.anim_frames("Привет")) > 5
+    assert any("<b>" in f for f in bot.anim_frames("Привет"))
+    msg = {"chat": {"id": -100, "type": "group"}, "from": {"id": 9, "first_name": "Vasya"},
+           "message_id": 5, "text": "болтаю"}
+    bot.muted[(-100, 9)] = time.time() + 600
+    bot.handle_message(msg)  # must be silently deleted, no crash
+    assert (-100, 9) in bot.muted
+    bot.muted.pop((-100, 9))
+    # admin-only tool commands are refused for non-admins (api unreachable in tests)
+    bot.handle_tool_command("mute", "5", "/mute 5", msg, -100, 9, "Vasya", False)
+    assert bot.reply_target({"reply_to_message": {"from": {"id": 7, "first_name": "Bob"}}}) == (7, "Bob")
 
 
 def test_all_games_prepare_render():
@@ -156,7 +175,8 @@ if __name__ == "__main__":
     test_maze3d(); print("maze 3D OK")
     test_react(); print("react OK")
     test_ttt(); print("ttt OK")
-    test_snail_and_sessions(); print("snail OK")
+    test_snail_and_sessions(); print("snail map OK")
+    test_tools(); print("tools OK")
     test_all_games_prepare_render(); print("all games OK")
     test_duel(); print("duel OK")
     print("ALL OK")

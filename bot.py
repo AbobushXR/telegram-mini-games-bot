@@ -40,6 +40,7 @@ REACT_TIMEOUT = 8
 
 sessions = {}             # chat_id -> session (duel: BOTH chats map to one session)
 pending_duels = {}        # invite code -> creator chat_id
+muted = {}                # (chat_id, user_id) -> until timestamp ("super mute": messages are deleted)
 lock = threading.Lock()   # guards sessions + edits
 
 PLAYER_EMOJI = ["🔴", "🔵", "🟢", "🟠", "🟣", "🟡", "⚫", "⚪"]
@@ -422,17 +423,43 @@ def render_maze3d(sess):
 
 # ---------------------------------------------------------------- SNAIL
 
+# Hidden path across the map; each snail is placed on it by race position.
+SNAIL_PATH = ([(x, 1) for x in range(1, 16)] + [(15, 2)] +
+              [(x, 3) for x in range(15, 0, -1)] + [(1, 4)] +
+              [(x, 5) for x in range(1, 16)] + [(15, 6)])
+SNAIL_DECOR = {(4, 2): "🌳", (7, 2): "🟫", (10, 2): "💎", (12, 2): "🌳",
+               (4, 4): "💧", (7, 4): "🌳", (10, 4): "🟫", (13, 4): "🌳",
+               (5, 6): "🌳", (9, 6): "💧", (12, 6): "🟫"}
+
+
 def render_snail(sess):
-    lines = ["<b>🐌 Гонки улиток</b> 🏁 финиш справа, жми «ШЛЁП!»\n"]
-    for p in sorted(sess["players"].values(), key=lambda p: -p["pos"]):
-        track = ["·"] * (SNAIL_TRACK + 1)
+    W, H = 17, 8
+    grid = [["🟩" if (x in (0, W - 1) or y in (0, H - 1)) else "⬛"
+             for x in range(W)] for y in range(H)]
+    for (x, y), e in SNAIL_DECOR.items():
+        grid[y][x] = e
+    finish_idx = len(SNAIL_PATH) - 1
+    fx, fy = SNAIL_PATH[finish_idx]
+    grid[fy][fx] = "🏁"
+    sx, sy = SNAIL_PATH[0]
+    grid[sy][sx] = "🚩"
+    used = set()
+    for p in sorted(sess["players"].values(), key=lambda p: p["pos"]):
         if p["pos"] >= SNAIL_TRACK:
-            track[SNAIL_TRACK] = "🏆"
+            idx = finish_idx
         else:
-            track[p["pos"]] = "🐌"
-        lane = "".join(track)
-        lines.append("%s %s  <code>%s</code>  тапов: %d" %
-                     (p["emoji"], html.escape(p["name"]), html.escape(lane), p["taps"]))
+            idx = int(p["pos"] / SNAIL_TRACK * (finish_idx - 1))
+        while idx in used and idx < finish_idx:
+            idx += 1
+        used.add(idx)
+        x, y = SNAIL_PATH[idx]
+        grid[y][x] = p["emoji"]
+    board = "\n".join("".join(r) for r in grid)
+    lines = ["<b>🐌 Гонки улиток</b>  🟢 старт → 🏁 финиш\n<pre>%s</pre>" % html.escape(board)]
+    for p in sorted(sess["players"].values(), key=lambda p: -p["pos"]):
+        lines.append("%s🐌 %s — %d/%d, тапов: %d" %
+                     (p["emoji"], html.escape(p["name"]),
+                      min(p["pos"], SNAIL_TRACK), SNAIL_TRACK, p["taps"]))
     return "\n".join(lines)
 
 
@@ -1135,6 +1162,7 @@ HELP_TEXT = (
     "🕹 <b>/ascii3d</b> — 3D Тоннель\n"
     "🏎 <b>/race</b> — 3D Гонка\n"
     "👁 <b>/maze3d</b> — 3D Лабиринт\n\n"
+    "🛠 <b>/tools</b> — инструменты чата: мут, супер-мут, бан, закреп, анимированный текст\n\n"
     "<b>Как играть в группе:</b>\n"
     "1) Добавь бота в группу и сделай его <b>админом</b> (или открой ему все сообщения в @BotFather → /setprivacy → Disable)\n"
     "2) Напиши /games, выбери игру\n"
@@ -1157,7 +1185,27 @@ def menu_keyboard():
         [btn("🕹 3D Тоннель", "game:tunnel"), btn("🏎 3D Гонка", "game:race")],
         [btn("👁 3D Лабиринт", "game:maze3d")],
         [btn("👥 Дуэль с другом в личке (1 на 1)", "duelmenu")],
+        [btn("🛠 Инструменты чата", "toolsmenu")],
     ])
+
+
+TOOLS_TEXT = (
+    "<b>🛠 Инструменты чата</b>\n\n"
+    "<b>🛡 Модерация</b> (в группе, где бот админ):\n"
+    "<code>/mute 10</code> — мут на 10 мин (ответь на сообщение; без числа = 10)\n"
+    "<code>/supermute</code> — супер-мут на сутки: каждое слово удаляется\n"
+    "<code>/unmute</code> — снять мут\n"
+    "<code>/ban</code> / <code>/unban 123456789</code>\n"
+    "<code>/del</code> — удалить сообщение\n"
+    "<code>/pin</code> / <code>/unpin</code>\n\n"
+    "<b>✨ Эффекты:</b>\n"
+    "<code>/anim текст</code> — анимированный текст\n\n"
+    "<b>ℹ️ Инфо:</b>\n"
+    "<code>/id</code> — айди чата и твой\n\n"
+    "Про чат-автоматизацию: Syntra работает через настройку Telegram «Автоматизация чатов», "
+    "где ты сам даёшь боту доступ к перепискам. Наш бот чужие чаты не читает: "
+    "модерация работает в группах, где он админ."
+)
 
 
 DUEL_TEXT = ("👥 <b>Дуэль с другом в личке:</b>\nВыбери игру — бот даст ссылку. "
@@ -1182,20 +1230,163 @@ CMD_TO_GAME = {
 }
 
 
-def handle_message(msg):
-    text = (msg.get("text") or "").strip()
-    if not text.startswith("/"):
+# ---------------------------------------------------------------- chat tools
+
+FULL_PERMS = {"can_send_messages": True, "can_send_media_messages": True,
+              "can_send_polls": True, "can_send_other_messages": True,
+              "can_add_web_page_previews": True, "can_invite_users": True}
+
+
+def reply_target(msg):
+    rt = msg.get("reply_to_message") or {}
+    who = rt.get("from") or {}
+    return who.get("id"), (who.get("first_name") or "пользователь")
+
+
+def is_chat_admin(chat_id, uid):
+    if chat_id > 0:  # private chat: you own it
+        return True
+    m = api_call("getChatMember", {"chat_id": chat_id, "user_id": uid})
+    return bool(m) and m.get("status") in ("administrator", "creator")
+
+
+def anim_frames(text):
+    """Frames for the animated-text effect: a bold window sweeps the text."""
+    n = len(text)
+    width = max(2, min(4, n))
+    frames = []
+    for i in range(width, n + width + 1):
+        start = i - width
+        out = []
+        for j, ch in enumerate(text):
+            esc = html.escape(ch)
+            out.append("<b>%s</b>" % esc if start <= j < i else esc)
+        frames.append("".join(out))
+    return frames
+
+
+def play_animation(chat_id, text):
+    frames = anim_frames(text)
+    if len(frames) > 10:
+        step = len(frames) / 10.0
+        frames = [frames[int(k * step)] for k in range(10)]
+    res = send_message(chat_id, frames[0])
+    if not res or not res.get("message_id"):
         return
+    mid = res["message_id"]
+    for f in frames[1:]:
+        time.sleep(0.9)
+        edit_message(chat_id, mid, f)
+
+
+def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
+    """Chat management + effects. Returns True if the command was handled."""
+    if cmd in ("tools", "manage"):
+        send_message(chat_id, TOOLS_TEXT)
+        return True
+    if cmd == "id":
+        send_message(chat_id, "Чат: <code>%s</code>\nТы: <code>%s</code> (%s)" %
+                     (chat_id, uid, html.escape(name)))
+        return True
+    if cmd == "anim":
+        content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        if not content:
+            send_message(chat_id, "Напиши так: <code>/anim Привет мир</code>")
+        else:
+            threading.Thread(target=play_animation, args=(chat_id, content[:120]), daemon=True).start()
+        return True
+    if cmd in ("mute", "supermute", "unmute", "ban", "unban", "del", "pin", "unpin"):
+        if is_private:
+            send_message(chat_id, "🛠 Это для групп. В личке доступны /anim и /id.")
+            return True
+        if not is_chat_admin(chat_id, uid):
+            send_message(chat_id, "🛡 Только админ чата может это делать.")
+            return True
+        tid, tname = reply_target(msg)
+        if cmd in ("mute", "supermute"):
+            mins = int(arg) if arg.isdigit() else (1440 if cmd == "supermute" else 10)
+            mins = max(1, min(mins, 10080))
+            if not tid:
+                send_message(chat_id, "Ответь на сообщение пользователя: <code>/%s %d</code>" % (cmd, mins))
+                return True
+            until = int(time.time()) + mins * 60
+            res = api_call("restrictChatMember", {"chat_id": chat_id, "user_id": tid,
+                                                  "permissions": {"can_send_messages": False},
+                                                  "until_date": until})
+            if res:
+                muted[(chat_id, tid)] = until
+                send_message(chat_id, "🤐 %s в муте на %d мин. Каждое сообщение удаляется." %
+                             (html.escape(tname), mins))
+            else:
+                send_message(chat_id, "Не вышло: сделай бота админом с правом «Ограничивать участников».")
+            return True
+        if cmd == "unmute":
+            if not tid:
+                send_message(chat_id, "Ответь на сообщение пользователя: <code>/unmute</code>")
+                return True
+            muted.pop((chat_id, tid), None)
+            res = api_call("restrictChatMember", {"chat_id": chat_id, "user_id": tid,
+                                                  "permissions": FULL_PERMS})
+            send_message(chat_id, ("🔊 %s размучен." % html.escape(tname)) if res
+                         else "Не вышло: нужны права админа.")
+            return True
+        if cmd == "ban":
+            if not tid:
+                send_message(chat_id, "Ответь на сообщение пользователя: <code>/ban</code>")
+                return True
+            res = api_call("banChatMember", {"chat_id": chat_id, "user_id": tid})
+            send_message(chat_id, ("🚫 %s забанен." % html.escape(tname)) if res else "Не вышло: нужны права админа.")
+            return True
+        if cmd == "unban":
+            if not arg.isdigit():
+                send_message(chat_id, "Напиши айди: <code>/unban 123456789</code> (узнать — /id)")
+                return True
+            res = api_call("unbanChatMember", {"chat_id": chat_id, "user_id": int(arg)})
+            send_message(chat_id, "✅ Разбанен." if res else "Не вышло: проверь айди и права бота.")
+            return True
+        rt = msg.get("reply_to_message") or {}
+        mid = rt.get("message_id")
+        if not mid:
+            send_message(chat_id, "Ответь на нужное сообщение: <code>/%s</code>" % cmd)
+            return True
+        if cmd == "del":
+            api_call("deleteMessage", {"chat_id": chat_id, "message_id": mid})
+        elif cmd == "pin":
+            res = api_call("pinChatMessage", {"chat_id": chat_id, "message_id": mid})
+            if not res:
+                send_message(chat_id, "Не вышло: нужны права админа (закреплять).")
+        elif cmd == "unpin":
+            api_call("unpinChatMessage", {"chat_id": chat_id, "message_id": mid})
+        return True
+    return False
+
+
+def handle_message(msg):
     chat = msg.get("chat", {})
     chat_id = chat.get("id")
     user = msg.get("from", {})
     uid = user.get("id", 0)
     name = user.get("first_name") or "Игрок"
+
+    # super-mute: everything from a muted user is deleted
+    until = muted.get((chat_id, uid))
+    if until:
+        if time.time() >= until:
+            muted.pop((chat_id, uid), None)
+        else:
+            api_call("deleteMessage", {"chat_id": chat_id, "message_id": msg.get("message_id")})
+            return
+
+    text = (msg.get("text") or "").strip()
+    if not text.startswith("/"):
+        return
     parts = text.split()
     cmd = parts[0].split("@")[0].lower().lstrip("/")
     arg = parts[1] if len(parts) > 1 else ""
     is_private = chat.get("type") == "private"
 
+    if handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
+        return
     if cmd == "start" and arg.startswith("D"):  # friend opened a duel invite link
         accept_duel(arg, chat_id, uid, name)
     elif cmd in ("start", "help"):
@@ -1260,6 +1451,10 @@ def handle_callback(cq):
     if data == "menu":
         answer_callback(cb_id)
         send_message(chat_id, MENU_TEXT, menu_keyboard())
+        return
+    if data == "toolsmenu":
+        answer_callback(cb_id)
+        send_message(chat_id, TOOLS_TEXT)
         return
     chat_type = (msg.get("chat") or {}).get("type")
     if data == "duelmenu":
