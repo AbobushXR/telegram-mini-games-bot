@@ -165,6 +165,17 @@ def test_tools():
     assert bot.clamp_count("500") == 100
     assert bot.clamp_count("7") == 7
     assert bot.clamp_count("abc") == 5
+    # animations
+    assert bot.heart_frames()[0].count("❤️") > 5
+    rf = bot.rainbow_frames("привет")
+    assert rf and "🔴п" in rf[0] and "🔵" in rf[1]
+    # mat filter
+    assert bot.has_mat("ты хуй") and bot.has_mat("ПИЗДЕЦ")
+    assert not bot.has_mat("привет как дела")
+    bot.mat_filter[-77] = True
+    handled = bot.mat_check({"message_id": 1}, -77, 5, "Vasya", "да ну нахуй")
+    assert handled
+    bot.mat_filter.pop(-77)
     # anti-spam deletes after 6 messages in the window
     bot.antispam[-55] = True
     bot.recent_msgs.pop((-55, 1), None)

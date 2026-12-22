@@ -20,6 +20,7 @@ import math
 import operator
 import os
 import random
+import re
 import ssl
 import threading
 import time
@@ -49,6 +50,8 @@ muted = {}                # (chat_id, user_id) -> until timestamp ("super mute":
 antispam = {}             # chat_id -> True when anti-spam is on
 recent_msgs = {}          # (chat_id, user_id) -> [(ts, text)]
 antispam_warned = {}       # (chat_id, user_id) -> ts of last warning
+mat_filter = {}           # chat_id -> True when bad words are deleted
+mat_warned = {}           # (chat_id, user_id) -> ts of last warning
 spam_flags = {}           # chat_id -> threading.Event to stop a running /spam
 business_conns = {}       # user_id -> business connection id (chat automation)
 lock = threading.Lock()   # guards sessions + edits
@@ -1239,12 +1242,12 @@ ALL_COMMANDS_TEXT = (
     "/unmute /ban /unban 12345678\n"
     "/del /pin /unpin\n"
     "/antispam on|off — автоудаление спама\n"
+    "/mat on|off — удалять мат\n"
     "/slow 10 или /slow off — медленный режим\n\n"
     "<b>💣 Спам:</b>\n"
     "/spam 5 текст (1–100) /spamstop\n\n"
     "<b>✨ Эффекты:</b>\n"
-    "/anim текст — анимированный текст\n"
-    "/type текст — анимация печатания\n\n"
+    "/anim текст /type текст /heart /rainbow текст\n\n"
     "<b>🎲 Развлечения:</b>\n"
     "/coin /dice /roll 100 /8ball вопрос\n"
     "/choose a | b | c /rps камень /reverse текст\n"
@@ -1287,10 +1290,13 @@ TOOLS_TEXT = (
     "<code>/spam 5 текст</code> — повторить 1–100 раз (или ответь на сообщение)\n"
     "<code>/spamstop</code> — остановить спам\n"
     "<code>/antispam on|off</code> — автоудаление спама в группе\n"
+    "<code>/mat on|off</code> — удалять мат\n"
     "<code>/slow 10</code> / <code>/slow off</code> — медленный режим группы\n\n"
     "<b>✨ Эффекты:</b>\n"
     "<code>/anim текст</code> — анимированный текст\n"
-    "<code>/type текст</code> — анимация печатания\n\n"
+    "<code>/type текст</code> — анимация печатания\n"
+    "<code>/heart</code> — разноцветное сердце\n"
+    "<code>/rainbow текст</code> — радужный текст\n\n"
     "<b>🎲 Развлечения:</b>\n"
     "<code>/coin</code> <code>/dice</code> <code>/roll 100</code> <code>/8ball вопрос</code>\n"
     "<code>/choose a | b | c</code> <code>/rps камень</code> <code>/reverse текст</code>\n"
@@ -1389,6 +1395,34 @@ def antispam_check(msg, chat_id, uid, name, text):
     return True
 
 
+MAT_PATTERNS = ["ху[йяеё]", "пизд", "залуп", "мудак", "мудил", "пидор", "шлюх",
+                "долбо[её]б", "бля", "сук[аи]", "еб[аеиу]"]
+LEET = {"0": "о", "1": "и", "3": "з", "4": "а", "@": "а", "$": "с", "ё": "е"}
+
+
+def has_mat(text):
+    t = text.lower()
+    for ch, rep in LEET.items():
+        t = t.replace(ch, rep)
+    return any(re.search(p, t) for p in MAT_PATTERNS)
+
+
+def mat_check(msg, chat_id, uid, name, text):
+    """Delete messages with profanity when the chat's mat filter is on."""
+    if not mat_filter.get(chat_id) or not text or text.startswith("/"):
+        return False
+    if not has_mat(text):
+        return False
+    if is_chat_admin(chat_id, uid):  # admins are exempt
+        return False
+    api_call("deleteMessage", {"chat_id": chat_id, "message_id": msg.get("message_id")})
+    now = time.time()
+    if now - mat_warned.get((chat_id, uid), 0) > 30:
+        mat_warned[(chat_id, uid)] = now
+        send_message(chat_id, "🤬 %s, мат здесь под запретом." % html.escape(name))
+    return True
+
+
 def anim_frames(text):
     """Frames for the animated-text effect: a bold window sweeps the text."""
     n = len(text)
@@ -1435,6 +1469,38 @@ def play_typing(chat_id, text, business=None):
     mid = res["message_id"]
     for f in frames[1:]:
         time.sleep(0.6)
+        edit_message(chat_id, mid, f, business=business)
+
+
+HEART_SHAPE = ["  ♥♥♥   ♥♥♥  ", " ♥♥♥♥♥ ♥♥♥♥♥ ", " ♥♥♥♥♥♥♥♥♥♥♥ ",
+               "  ♥♥♥♥♥♥♥♥♥  ", "   ♥♥♥♥♥♥♥   ", "    ♥♥♥♥♥    ",
+               "     ♥♥♥     ", "      ♥      "]
+RAINBOW = ["🔴", "🟠", "🟡", "🟢", "🔵", "🟣"]
+
+
+def heart_frames():
+    return ["\n".join(row.replace("♥", c) for row in HEART_SHAPE)
+            for c in ["❤️", "🧡", "💛", "💚", "💙", "💜", "💗", "💖"]]
+
+
+def rainbow_frames(text, max_frames=6):
+    chars = [c for c in text if not c.isspace()][:20]
+    if not chars:
+        return []
+    return [" ".join("%s%s" % (RAINBOW[(i + k) % len(RAINBOW)], html.escape(c))
+                     for i, c in enumerate(chars))
+            for k in range(max_frames)]
+
+
+def play_frames(chat_id, frames, delay=0.8, business=None):
+    if not frames:
+        return
+    res = send_message(chat_id, frames[0], business=business)
+    if not res or not res.get("message_id"):
+        return
+    mid = res["message_id"]
+    for f in frames[1:]:
+        time.sleep(delay)
         edit_message(chat_id, mid, f, business=business)
 
 
@@ -1680,12 +1746,21 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
                          args=(chat_id, n, content[:300], stop, delay), daemon=True).start()
         send_message(chat_id, "💣 Спамлю %d раз. Стоп: /spamstop" % n)
         return True
-    if cmd in ("antispam", "slow"):
+    if cmd in ("antispam", "slow", "mat"):
         if is_private:
             send_message(chat_id, "🛠 Это для групп.")
             return True
         if not is_chat_admin(chat_id, uid):
             send_message(chat_id, "🛡 Только админ чата.")
+            return True
+        if cmd == "mat":
+            if arg.lower() in ("on", "вкл", "1"):
+                mat_filter[chat_id] = True
+            elif arg.lower() in ("off", "выкл", "0"):
+                mat_filter[chat_id] = False
+            send_message(chat_id, "🤬 Фильтр мата: <b>%s</b>\nВкл/выкл: <code>/mat on</code> или <code>off</code>\n"
+                                  "Матные сообщения удаляются (админов не трогает)." %
+                         ("включён ✅" if mat_filter.get(chat_id) else "выключен ❌"))
             return True
         if cmd == "antispam":
             if arg.lower() in ("on", "вкл", "1"):
@@ -1720,6 +1795,17 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
         else:
             threading.Thread(target=play_typing, args=(chat_id, content[:120]), daemon=True).start()
         return True
+    if cmd == "heart":
+        threading.Thread(target=play_frames, args=(chat_id, heart_frames()), daemon=True).start()
+        return True
+    if cmd == "rainbow":
+        content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        if not content:
+            send_message(chat_id, "Напиши так: <code>/rainbow Привет</code>")
+        else:
+            threading.Thread(target=play_frames, args=(chat_id, rainbow_frames(content), 0.5),
+                             daemon=True).start()
+        return True
     if cmd in ("mute", "supermute", "unmute", "ban", "unban", "del", "pin", "unpin"):
         if is_private:
             send_message(chat_id, "🛠 Это для групп. В личке доступны /anim и /id.")
@@ -1733,6 +1819,10 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
             mins = max(1, min(mins, 10080))
             if not tid:
                 send_message(chat_id, "Ответь на сообщение пользователя: <code>/%s %d</code>" % (cmd, mins))
+                return True
+            member = api_call("getChatMember", {"chat_id": chat_id, "user_id": tid})
+            if member and member.get("status") in ("administrator", "creator"):
+                send_message(chat_id, "🛡 Нельзя замутить админа или владельца чата.")
                 return True
             until = int(time.time()) + mins * 60
             res = api_call("restrictChatMember", {"chat_id": chat_id, "user_id": tid,
@@ -1805,8 +1895,10 @@ def handle_message(msg):
             return
 
     text = (msg.get("text") or "").strip()
-    if not (user.get("is_bot")) and not text.startswith("/"):
+    if not user.get("is_bot") and not text.startswith("/"):
         if antispam_check(msg, chat_id, uid, name, text):
+            return
+        if mat_check(msg, chat_id, uid, name, text):
             return
     if not text.startswith("/"):
         return
@@ -2140,7 +2232,7 @@ BUSINESS_HELP = (
     "/choose a | b | c /rps камень /reverse текст\n"
     "/joke /fact /quote /slot /rate текст /love Аня Боря /split A B C D\n"
     "/calc 2+2 /password 16 /uuid /sha256 текст /base64 текст\n"
-    "/anim текст /type текст\n\n"
+    "/anim текст /type текст /heart /rainbow текст\n\n"
     "Игры с кнопками и модерация — в личке со мной (@MySuperGame2026_bot) или в группе.\n"
     "Отвечаю на команды владельца аккаунта или на команды вида <code>/ping@MySuperGame2026_bot</code>."
 )
@@ -2197,13 +2289,21 @@ def handle_business_message(msg):
     if cmd == "id":
         send_message(chat_id, "Чат: <code>%s</code>\nТы: <code>%s</code>" % (chat_id, uid), business=conn)
         return
-    if cmd in ("anim", "type", "typing"):
+    if cmd in ("anim", "type", "typing", "heart", "rainbow"):
         content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
-        if content:
-            worker = play_animation if cmd == "anim" else play_typing
-            threading.Thread(target=worker, args=(chat_id, content[:120], conn), daemon=True).start()
-        else:
-            send_message(chat_id, "Напиши так: <code>/%s Привет мир</code>" % cmd, business=conn)
+        if cmd == "heart":
+            threading.Thread(target=play_frames,
+                             args=(chat_id, heart_frames(), 0.8, conn), daemon=True).start()
+            return
+        if not content:
+            send_message(chat_id, "Напиши так: <code>/%s текст</code>" % cmd, business=conn)
+            return
+        if cmd == "rainbow":
+            threading.Thread(target=play_frames,
+                             args=(chat_id, rainbow_frames(content), 0.5, conn), daemon=True).start()
+            return
+        worker = play_animation if cmd == "anim" else play_typing
+        threading.Thread(target=worker, args=(chat_id, content[:120], conn), daemon=True).start()
         return
     reply = fun_command(cmd, arg, text)
     if reply:
