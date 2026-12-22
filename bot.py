@@ -19,6 +19,7 @@ import random
 import ssl
 import threading
 import time
+import urllib.request
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -1524,6 +1525,31 @@ def start_health_server():
         print("health server failed:", e)
 
 
+def start_self_ping():
+    """Render free web services spin down after 15 min without inbound traffic.
+
+    Render sets RENDER_EXTERNAL_URL to the public address; requesting it from
+    inside counts as inbound traffic, so the bot keeps itself awake. If the
+    service is ever asleep, any external request (open the URL) wakes it.
+    """
+    url = os.environ.get("RENDER_EXTERNAL_URL", "").strip()
+    if not url:
+        return
+
+    def loop():
+        time.sleep(60)
+        while True:
+            try:
+                with urllib.request.urlopen(url, timeout=30) as r:
+                    r.read()
+            except Exception as e:
+                print("[self-ping]", e)
+            time.sleep(300)
+
+    threading.Thread(target=loop, daemon=True).start()
+    print("self-ping enabled:", url)
+
+
 # ---------------------------------------------------------------- main loop
 
 def main():
@@ -1531,6 +1557,7 @@ def main():
         print("ERROR: set BOT_TOKEN env var (get it from @BotFather). See README.md")
         raise SystemExit(1)
     start_health_server()
+    start_self_ping()
     global BOT_USERNAME
     me = api_call("getMe", {}, timeout=15)
     if me and me.get("username"):
