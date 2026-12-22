@@ -10,16 +10,21 @@ Games (group, private solo, or 1v1 duel between two private chats):
 Run:  BOT_TOKEN=xxxx python3 bot.py   (see README.md for hosting)
 """
 
+import ast
+import base64
+import hashlib
 import html
 import http.client
 import json
 import math
+import operator
 import os
 import random
 import ssl
 import threading
 import time
 import urllib.request
+import uuid
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -1243,7 +1248,11 @@ ALL_COMMANDS_TEXT = (
     "<b>🎲 Развлечения:</b>\n"
     "/coin /dice /roll 100 /8ball вопрос\n"
     "/choose a | b | c /rps камень /reverse текст\n"
-    "/joke /fact /quote\n\n"
+    "/joke /fact /quote /slot /rate текст /love Аня Боря /split A B C D\n\n"
+    "<b>🧰 Полезное:</b>\n"
+    "/calc 2+2*10 /password 16 /uuid /sha256 текст\n"
+    "/base64 текст /unbase64 ...\n"
+    "/poll Вопрос | a | b /remind 5 купить хлеб /countdown 3\n\n"
     "<b>ℹ️ Инфо:</b>\n"
     "/id /ping /uptime /tools /commands /help\n\n"
     "🌐 Сайт со счётчиком: https://mysupergame2026-bot.onrender.com"
@@ -1285,7 +1294,13 @@ TOOLS_TEXT = (
     "<b>🎲 Развлечения:</b>\n"
     "<code>/coin</code> <code>/dice</code> <code>/roll 100</code> <code>/8ball вопрос</code>\n"
     "<code>/choose a | b | c</code> <code>/rps камень</code> <code>/reverse текст</code>\n"
-    "<code>/joke</code> <code>/fact</code> <code>/quote</code>\n\n"
+    "<code>/joke</code> <code>/fact</code> <code>/quote</code> <code>/slot</code>\n"
+    "<code>/rate текст</code> <code>/love Аня Боря</code> <code>/split A B C D</code>\n\n"
+    "<b>🧰 Полезное:</b>\n"
+    "<code>/calc 2+2*10</code> <code>/password 16</code> <code>/uuid</code>\n"
+    "<code>/sha256 текст</code> <code>/base64 текст</code> <code>/unbase64 ...</code>\n"
+    "<code>/poll Вопрос | a | b</code> <code>/remind 5 купить хлеб</code>\n"
+    "<code>/countdown 3</code>\n\n"
     "<b>ℹ️ Инфо:</b>\n"
     "<code>/id</code> <code>/ping</code> <code>/uptime</code>\n\n"
     "Про чат-автоматизацию: Syntra работает через настройку Telegram «Автоматизация чатов», "
@@ -1423,6 +1438,18 @@ def play_typing(chat_id, text, business=None):
         edit_message(chat_id, mid, f, business=business)
 
 
+def play_countdown(chat_id, n):
+    res = send_message(chat_id, "⏳ <b>%d</b>" % n)
+    if not res or not res.get("message_id"):
+        return
+    mid = res["message_id"]
+    for i in range(n - 1, 0, -1):
+        time.sleep(1)
+        edit_message(chat_id, mid, "⏳ <b>%d</b>" % i)
+    time.sleep(1)
+    edit_message(chat_id, mid, "🚀 Поехали!")
+
+
 JOKES = [
     "Почему программисты путают Хэллоуин и Рождество? Потому что Oct 31 == Dec 25.",
     "Оптимист: стакан наполовину полон. Пессимист: наполовину пуст. Программист: стакан в два раза больше, чем нужно.",
@@ -1445,8 +1472,86 @@ QUOTES = [
 ]
 
 
+CALC_OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+            ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv,
+            ast.Mod: operator.mod, ast.Pow: operator.pow,
+            ast.USub: operator.neg, ast.UAdd: operator.pos}
+
+
+def safe_calc(expr):
+    """Calculator without eval(): only numbers and arithmetic."""
+    if len(expr) > 100:
+        raise ValueError("слишком длинное выражение")
+
+    def ev(n):
+        if isinstance(n, ast.Expression):
+            return ev(n.body)
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)):
+            return n.value
+        if isinstance(n, ast.BinOp) and type(n.op) in CALC_OPS:
+            a, b = ev(n.left), ev(n.right)
+            if isinstance(n.op, ast.Pow) and (abs(b) > 100 or abs(a) > 10 ** 6):
+                raise ValueError("слишком большое число")
+            return CALC_OPS[type(n.op)](a, b)
+        if isinstance(n, ast.UnaryOp) and type(n.op) in CALC_OPS:
+            return CALC_OPS[type(n.op)](ev(n.operand))
+        raise ValueError("можно только числа и + - * / // % **")
+
+    return ev(ast.parse(expr, mode="eval"))
+
+
 def fun_command(cmd, arg, text):
     """Simple chat commands shared by normal and business (secretary) chats."""
+    rest = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+    if cmd == "calc":
+        if not rest:
+            return "Напиши: <code>/calc 2+2*10</code>"
+        try:
+            return "🧮 %s = <b>%s</b>" % (html.escape(rest), safe_calc(rest))
+        except Exception as e:
+            return "🧮 Ошибка: %s" % html.escape(str(e))
+    if cmd == "password":
+        n = clamp_count(arg, default=16, lo=4, hi=64)
+        alphabet = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%&*+-=?"
+        return "🔑 Пароль (%d): <code>%s</code>" % (n, "".join(random.choice(alphabet) for _ in range(n)))
+    if cmd == "uuid":
+        return "🆔 <code>%s</code>" % uuid.uuid4()
+    if cmd == "sha256":
+        if not rest:
+            return "Напиши: <code>/sha256 текст</code>"
+        return "🔒 <code>%s</code>" % hashlib.sha256(rest.encode()).hexdigest()
+    if cmd == "base64":
+        if not rest:
+            return "Напиши: <code>/base64 текст</code>"
+        return "🔡 <code>%s</code>" % base64.b64encode(rest.encode()).decode()
+    if cmd == "unbase64":
+        try:
+            return "🔠 <code>%s</code>" % html.escape(base64.b64decode(rest).decode(errors="replace"))
+        except Exception:
+            return "🔠 Не получилось декодировать."
+    if cmd == "slot":
+        reels = ["🍒", "🍋", "🍇", "⭐", "7️⃣", "💎"]
+        r = [random.choice(reels) for _ in range(3)]
+        win = ("🎉 ДЖЕКПОТ!" if r[0] == r[1] == r[2]
+               else "почти..." if len(set(r)) == 2 else "не повезло")
+        return "🎰 | %s | %s | %s |\n%s" % (r[0], r[1], r[2], win)
+    if cmd == "rate":
+        n = random.randint(1, 10)
+        return "⭐ %s: <b>%d/10</b> %s" % (html.escape(rest or "это"), n, "🔥" * n)
+    if cmd == "love":
+        if not rest.strip():
+            return "Напиши: <code>/love Аня Боря</code>"
+        h = int(hashlib.md5(rest.lower().strip().encode()).hexdigest(), 16)
+        pct = h % 101
+        return "💘 %s: <b>%d%%</b> %s" % (html.escape(rest), pct, "❤️" * max(1, pct // 20))
+    if cmd == "split":
+        names = [n for n in rest.replace(",", " ").split() if n]
+        if len(names) < 2:
+            return "Напиши: <code>/split Аня Боря Ваня Галя</code>"
+        random.shuffle(names)
+        half = (len(names) + 1) // 2
+        return "🎲 Команда 1: %s\nКоманда 2: %s" % (
+            html.escape(", ".join(names[:half])), html.escape(", ".join(names[half:]) or "—"))
     if cmd == "ping":
         return "🏓 Понг! Бот на связи."
     if cmd == "uptime":
@@ -1513,6 +1618,37 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
     reply = fun_command(cmd, arg, text)
     if reply:
         send_message(chat_id, reply)
+        return True
+    if cmd == "poll":
+        rest = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        parts = [p.strip() for p in rest.split("|") if p.strip()]
+        if len(parts) < 3:
+            send_message(chat_id, "Сделай опрос: <code>/poll Вопрос | вариант 1 | вариант 2</code>")
+        else:
+            res = api_call("sendPoll", {"chat_id": chat_id, "question": parts[0][:300],
+                                        "options": [{"text": o[:100]} for o in parts[1:11]],
+                                        "is_anonymous": False})
+            if not res:
+                send_message(chat_id, "Не вышло отправить опрос.")
+        return True
+    if cmd == "remind":
+        pieces = text.split(None, 2)
+        if len(pieces) < 3 or not pieces[1].isdigit():
+            send_message(chat_id, "Напиши: <code>/remind 5 купить хлеб</code> (минуты)")
+            return True
+        mins = clamp_count(pieces[1], default=5, lo=1, hi=1440)
+        what = pieces[2][:200]
+
+        def remind():
+            time.sleep(mins * 60)
+            send_message(chat_id, "⏰ Напоминание: %s" % html.escape(what))
+
+        threading.Thread(target=remind, daemon=True).start()
+        send_message(chat_id, "⏰ Напомню через %d мин: %s" % (mins, html.escape(what)))
+        return True
+    if cmd == "countdown":
+        n = clamp_count(arg, default=5, lo=1, hi=10)
+        threading.Thread(target=play_countdown, args=(chat_id, n), daemon=True).start()
         return True
     if cmd in ("spam", "spamstop"):
         if cmd == "spamstop":
@@ -2002,7 +2138,8 @@ BUSINESS_HELP = (
     "/ping /id /uptime\n"
     "/coin /dice /roll 100 /8ball вопрос\n"
     "/choose a | b | c /rps камень /reverse текст\n"
-    "/joke /fact /quote\n"
+    "/joke /fact /quote /slot /rate текст /love Аня Боря /split A B C D\n"
+    "/calc 2+2 /password 16 /uuid /sha256 текст /base64 текст\n"
     "/anim текст /type текст\n\n"
     "Игры с кнопками и модерация — в личке со мной (@MySuperGame2026_bot) или в группе.\n"
     "Отвечаю на команды владельца аккаунта или на команды вида <code>/ping@MySuperGame2026_bot</code>."

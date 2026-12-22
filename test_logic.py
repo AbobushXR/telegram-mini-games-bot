@@ -140,6 +140,26 @@ def test_tools():
     assert bot.fun_command("reverse", "", "/reverse привет") == "тевирп"
     assert "😂" in bot.fun_command("joke", "", "/joke")
     assert bot.fun_command("nope", "", "/nope") is None
+    # calculator is safe: no code execution, only maths
+    assert bot.safe_calc("2+2*10") == 22
+    assert bot.safe_calc("2**10") == 1024
+    for bad in ("__import__('os')", "9**9**9", "1/0"):
+        try:
+            bot.safe_calc(bad)
+            raise AssertionError("should reject: " + bad)
+        except (ValueError, ZeroDivisionError):
+            pass
+    # new utilities
+    pw = bot.fun_command("password", "12", "/password 12")
+    assert "Пароль (12)" in pw
+    assert bot.fun_command("uuid", "", "/uuid").count("-") >= 4
+    b64 = bot.fun_command("base64", "", "/base64 привет")
+    enc = b64.split("<code>")[1].split("</code>")[0]
+    assert "привет" in bot.fun_command("unbase64", "", "/unbase64 " + enc)
+    assert "🎰" in bot.fun_command("slot", "", "/slot")
+    assert "%" in bot.fun_command("love", "", "/love Аня Боря")
+    assert "Команда 1" in bot.fun_command("split", "", "/split A B C D")
+    assert "🧮" in bot.fun_command("calc", "", "/calc 2+2")
     # spam count is clamped to 1..100
     assert bot.clamp_count("0") == 1
     assert bot.clamp_count("500") == 100
