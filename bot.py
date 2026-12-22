@@ -41,7 +41,12 @@ REACT_TIMEOUT = 8
 sessions = {}             # chat_id -> session (duel: BOTH chats map to one session)
 pending_duels = {}        # invite code -> creator chat_id
 muted = {}                # (chat_id, user_id) -> until timestamp ("super mute": messages are deleted)
+antispam = {}             # chat_id -> True when anti-spam is on
+recent_msgs = {}          # (chat_id, user_id) -> [(ts, text)]
+antispam_warned = {}       # (chat_id, user_id) -> ts of last warning
+spam_flags = {}           # chat_id -> threading.Event to stop a running /spam
 lock = threading.Lock()   # guards sessions + edits
+START_TS = time.time()
 
 PLAYER_EMOJI = ["🔴", "🔵", "🟢", "🟠", "🟣", "🟡", "⚫", "⚪"]
 PLAYER_LETTER = "ABCDEFGH"
@@ -1186,11 +1191,17 @@ ALL_COMMANDS_TEXT = (
     "/mute 10 или /mute — мут + удаление сообщений\n"
     "/supermute — мут на сутки\n"
     "/unmute /ban /unban 12345678\n"
-    "/del /pin /unpin\n\n"
+    "/del /pin /unpin\n"
+    "/antispam on|off — автоудаление спама\n"
+    "/slow 10 или /slow off — медленный режим\n\n"
+    "<b>💣 Спам:</b>\n"
+    "/spam 5 текст (1–100) /spamstop\n\n"
     "<b>✨ Эффекты:</b>\n"
     "/anim текст — анимированный текст\n\n"
+    "<b>🎲 Развлечения:</b>\n"
+    "/coin /dice /roll 100 /8ball вопрос\n\n"
     "<b>ℹ️ Инфо:</b>\n"
-    "/id /tools /commands /help"
+    "/id /ping /uptime /tools /commands /help"
 )
 
 MENU_TEXT = "🎮 <b>Выбери игру:</b>\nЕсть и 2D, и 3D!"
@@ -1218,10 +1229,17 @@ TOOLS_TEXT = (
     "<code>/ban</code> / <code>/unban 123456789</code>\n"
     "<code>/del</code> — удалить сообщение\n"
     "<code>/pin</code> / <code>/unpin</code>\n\n"
+    "<b>💣 Спам и порядок:</b>\n"
+    "<code>/spam 5 текст</code> — повторить 1–100 раз (или ответь на сообщение)\n"
+    "<code>/spamstop</code> — остановить спам\n"
+    "<code>/antispam on|off</code> — автоудаление спама в группе\n"
+    "<code>/slow 10</code> / <code>/slow off</code> — медленный режим группы\n\n"
     "<b>✨ Эффекты:</b>\n"
     "<code>/anim текст</code> — анимированный текст\n\n"
+    "<b>🎲 Развлечения:</b>\n"
+    "<code>/coin</code> <code>/dice</code> <code>/roll 100</code> <code>/8ball вопрос</code>\n\n"
     "<b>ℹ️ Инфо:</b>\n"
-    "<code>/id</code> — айди чата и твой\n\n"
+    "<code>/id</code> <code>/ping</code> <code>/uptime</code>\n\n"
     "Про чат-автоматизацию: Syntra работает через настройку Telegram «Автоматизация чатов», "
     "где ты сам даёшь боту доступ к перепискам. Наш бот чужие чаты не читает: "
     "модерация работает в группах, где он админ."
@@ -1270,6 +1288,44 @@ def is_chat_admin(chat_id, uid):
     return bool(m) and m.get("status") in ("administrator", "creator")
 
 
+def clamp_count(value, default=5, lo=1, hi=100):
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        n = default
+    return max(lo, min(n, hi))
+
+
+def spam_worker(chat_id, n, content, stop, delay):
+    for _ in range(n):
+        if stop.is_set():
+            break
+        send_message(chat_id, html.escape(content))
+        time.sleep(delay)
+
+
+def antispam_check(msg, chat_id, uid, name, text):
+    """Delete spam when anti-spam is on. Returns True if the message was handled."""
+    if not antispam.get(chat_id) or not text or text.startswith("/"):
+        return False
+    now = time.time()
+    key = (chat_id, uid)
+    hist = recent_msgs.setdefault(key, [])
+    hist.append((now, text))
+    hist[:] = [(t, tx) for t, tx in hist if now - t < 8]
+    same = sum(1 for _, tx in hist if tx == text)
+    if len(hist) < 6 and same < 3:
+        return False
+    if is_chat_admin(chat_id, uid):  # never touch admins' messages
+        hist.clear()
+        return False
+    api_call("deleteMessage", {"chat_id": chat_id, "message_id": msg.get("message_id")})
+    if now - antispam_warned.get(key, 0) > 30:
+        antispam_warned[key] = now
+        send_message(chat_id, "🧹 Антиспам: %s, хватит спамить." % html.escape(name))
+    return True
+
+
 def anim_frames(text):
     """Frames for the animated-text effect: a bold window sweeps the text."""
     n = len(text)
@@ -1310,6 +1366,88 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
     if cmd == "id":
         send_message(chat_id, "Чат: <code>%s</code>\nТы: <code>%s</code> (%s)" %
                      (chat_id, uid, html.escape(name)))
+        return True
+    if cmd == "ping":
+        send_message(chat_id, "🏓 Понг! Бот на связи.")
+        return True
+    if cmd == "uptime":
+        secs = int(time.time() - START_TS)
+        send_message(chat_id, "⏱ Работаю: %d ч %d мин" % (secs // 3600, secs % 3600 // 60))
+        return True
+    if cmd == "coin":
+        send_message(chat_id, "🪙 <b>%s</b>" % random.choice(["Орёл!", "Решка!"]))
+        return True
+    if cmd == "dice":
+        send_message(chat_id, "🎲 Выпало: <b>%d</b>" % random.randint(1, 6))
+        return True
+    if cmd == "roll":
+        hi = clamp_count(arg, default=100, lo=1, hi=1000000)
+        send_message(chat_id, "🎰 1..%d → <b>%d</b>" % (hi, random.randint(1, hi)))
+        return True
+    if cmd == "8ball":
+        q = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        if not q:
+            send_message(chat_id, "🎱 Напиши вопрос: <code>/8ball Сыграем?</code>")
+        else:
+            send_message(chat_id, "🎱 %s\n<b>%s</b>" % (html.escape(q), random.choice(
+                ["Да ✅", "Нет ❌", "Возможно 🤔", "Точно да!", "Не рассчитывай",
+                 "Спроси позже", "Скорее да", "Скорее нет"])))
+        return True
+    if cmd in ("spam", "spamstop"):
+        if cmd == "spamstop":
+            stop = spam_flags.pop(chat_id, None)
+            if stop:
+                stop.set()
+                send_message(chat_id, "🛑 Спам остановлен.")
+            else:
+                send_message(chat_id, "Нечего останавливать.")
+            return True
+        if not is_private and not is_chat_admin(chat_id, uid):
+            send_message(chat_id, "🛡 Спам в группе — только админам.")
+            return True
+        n = clamp_count(arg, default=5, lo=1, hi=100)
+        parts = text.split(None, 2)
+        content = parts[2] if len(parts) > 2 else ""
+        rt = msg.get("reply_to_message") or {}
+        content = content or rt.get("text") or ""
+        if not content:
+            send_message(chat_id, "Напиши: <code>/spam 5 текст</code> (1–100) или ответь на сообщение")
+            return True
+        stop = threading.Event()
+        old = spam_flags.get(chat_id)
+        if old:
+            old.set()
+        spam_flags[chat_id] = stop
+        delay = 0.12 if is_private else 3.0   # groups allow ~20 bot messages/min
+        threading.Thread(target=spam_worker,
+                         args=(chat_id, n, content[:300], stop, delay), daemon=True).start()
+        send_message(chat_id, "💣 Спамлю %d раз. Стоп: /spamstop" % n)
+        return True
+    if cmd in ("antispam", "slow"):
+        if is_private:
+            send_message(chat_id, "🛠 Это для групп.")
+            return True
+        if not is_chat_admin(chat_id, uid):
+            send_message(chat_id, "🛡 Только админ чата.")
+            return True
+        if cmd == "antispam":
+            if arg.lower() in ("on", "вкл", "1"):
+                antispam[chat_id] = True
+            elif arg.lower() in ("off", "выкл", "0"):
+                antispam[chat_id] = False
+            send_message(chat_id, "🧹 Антиспам: <b>%s</b>\nВкл/выкл: <code>/antispam on</code> или <code>off</code>\n"
+                                  "Удаляет: 6+ сообщений за 8 сек или один текст 3 раза." %
+                         ("включён ✅" if antispam.get(chat_id) else "выключен ❌"))
+        else:
+            if arg.lower() in ("off", "0"):
+                secs = 0
+            else:
+                secs = clamp_count(arg, default=10, lo=1, hi=21600)
+            res = api_call("setChatSlowModeDelay", {"chat_id": chat_id, "slow_mode_delay": secs})
+            if res:
+                send_message(chat_id, ("🐢 Медленный режим: %d сек" % secs) if secs else "🐇 Медленный режим выключен")
+            else:
+                send_message(chat_id, "Не вышло: нужны права админа.")
         return True
     if cmd == "anim":
         content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
@@ -1401,6 +1539,9 @@ def handle_message(msg):
             return
 
     text = (msg.get("text") or "").strip()
+    if not (user.get("is_bot")) and not text.startswith("/"):
+        if antispam_check(msg, chat_id, uid, name, text):
+            return
     if not text.startswith("/"):
         return
     parts = text.split()

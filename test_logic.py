@@ -53,6 +53,8 @@ def test_snake():
     bot.prepare_game(sess)
     sess["start_time"] = time.time()
     p = sess["players"][1]
+    other = sess["players"][2]
+    other["body"], other["sdir"] = [(15, 9), (14, 9), (13, 9)], (1, 0)  # far away, deterministic
     p["body"] = [(3, 3), (2, 3), (1, 3)]
     p["sdir"] = (1, 0)
     sess["food"] = (4, 3)
@@ -126,9 +128,23 @@ def test_snail_and_sessions():
 
 
 def test_tools():
-    for c in ("/maze", "/duo", "/mute", "/anim", "/commands"):
+    for c in ("/maze", "/duo", "/mute", "/anim", "/commands",
+              "/spam", "/spamstop", "/antispam", "/slow", "/coin", "/8ball", "/ping"):
         assert c in bot.ALL_COMMANDS_TEXT, c
-    assert "/commands" in bot.TOOLS_TEXT or True
+    # spam count is clamped to 1..100
+    assert bot.clamp_count("0") == 1
+    assert bot.clamp_count("500") == 100
+    assert bot.clamp_count("7") == 7
+    assert bot.clamp_count("abc") == 5
+    # anti-spam deletes after 6 messages in the window
+    bot.antispam[-55] = True
+    bot.recent_msgs.pop((-55, 1), None)
+    handled = False
+    for i in range(6):
+        handled = bot.antispam_check({"message_id": i}, -55, 1, "Spammer", "куплю крипту")
+    assert handled
+    bot.antispam.pop(-55)
+    bot.recent_msgs.pop((-55, 1), None)
     assert len(bot.anim_frames("Привет")) > 5
     assert any("<b>" in f for f in bot.anim_frames("Привет"))
     msg = {"chat": {"id": -100, "type": "group"}, "from": {"id": 9, "first_name": "Vasya"},
