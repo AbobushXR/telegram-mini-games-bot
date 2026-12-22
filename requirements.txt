@@ -1,0 +1,1 @@
+# no dependencies — bot.py uses Python stdlib only
