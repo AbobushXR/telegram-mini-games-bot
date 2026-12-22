@@ -32,6 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 API = "https://api.telegram.org/bot%s/" % TOKEN if TOKEN else ""
 BOT_USERNAME = os.environ.get("BOT_USERNAME", "").strip().lstrip("@")
+BOT_ID = None
 
 MAX_PLAYERS = 8
 MAZE_W, MAZE_H = 13, 13
@@ -79,6 +80,32 @@ def save_stats():
             json.dump({"users": sorted(stats["users"]), "games": stats["games"]}, f)
     except Exception as e:
         print("[stats]", e)
+
+
+# ---- muted list kept on disk so super-mute survives restarts (where the disk survives)
+MUTED_PATH = os.environ.get("MUTED_PATH", os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "muted.json"))
+
+
+def load_muted():
+    try:
+        with open(MUTED_PATH, encoding="utf-8") as f:
+            d = json.load(f)
+        now = time.time()
+        for k, until in d.items():
+            chat, user = k.split(":")
+            if until > now:
+                muted[(int(chat), int(user))] = until
+    except Exception:
+        pass
+
+
+def save_muted():
+    try:
+        with open(MUTED_PATH, "w", encoding="utf-8") as f:
+            json.dump({"%s:%s" % k: v for k, v in muted.items()}, f)
+    except Exception as e:
+        print("[muted]", e)
 
 
 def touch_stats(uid=None, game=False):
@@ -1239,7 +1266,7 @@ ALL_COMMANDS_TEXT = (
     "<b>🛠 Инструменты (в группе, где бот админ):</b>\n"
     "/mute 10 или /mute — мут + удаление сообщений\n"
     "/supermute — мут на сутки\n"
-    "/unmute /ban /unban 12345678\n"
+    "/unmute /ban /unban 12345678 /muted\n"
     "/del /pin /unpin\n"
     "/antispam on|off — автоудаление спама\n"
     "/mat on|off — удалять мат\n"
@@ -1283,6 +1310,7 @@ TOOLS_TEXT = (
     "<code>/mute 10</code> — мут на 10 мин (ответь на сообщение; без числа = 10)\n"
     "<code>/supermute</code> — супер-мут на сутки: каждое слово удаляется\n"
     "<code>/unmute</code> — снять мут\n"
+    "<code>/muted</code> — кто сейчас в муте\n"
     "<code>/ban</code> / <code>/unban 123456789</code>\n"
     "<code>/del</code> — удалить сообщение\n"
     "<code>/pin</code> / <code>/unpin</code>\n\n"
@@ -1355,6 +1383,23 @@ def is_chat_admin(chat_id, uid):
         return True
     m = api_call("getChatMember", {"chat_id": chat_id, "user_id": uid})
     return bool(m) and m.get("status") in ("administrator", "creator")
+
+
+def bot_rights_problem(chat_id):
+    """Why mute/delete would fail for the bot in this chat (None = all good)."""
+    if not BOT_ID or chat_id > 0:
+        return None
+    me = api_call("getChatMember", {"chat_id": chat_id, "user_id": BOT_ID})
+    if not me:
+        return "не могу проверить свои права в этой группе"
+    if me.get("status") not in ("administrator", "creator"):
+        return "бот не админ в этой группе"
+    problems = []
+    if not me.get("can_restrict_members"):
+        problems.append("нет права «Ограничивать участников»")
+    if not me.get("can_delete_messages"):
+        problems.append("нет права «Удалять сообщения»")
+    return ", ".join(problems) or None
 
 
 def clamp_count(value, default=5, lo=1, hi=100):
@@ -1806,7 +1851,7 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
             threading.Thread(target=play_frames, args=(chat_id, rainbow_frames(content), 0.5),
                              daemon=True).start()
         return True
-    if cmd in ("mute", "supermute", "unmute", "ban", "unban", "del", "pin", "unpin"):
+    if cmd in ("mute", "supermute", "unmute", "ban", "unban", "del", "pin", "unpin", "muted"):
         if is_private:
             send_message(chat_id, "🛠 Это для групп. В личке доступны /anim и /id.")
             return True
@@ -1814,11 +1859,23 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
             send_message(chat_id, "🛡 Только админ чата может это делать.")
             return True
         tid, tname = reply_target(msg)
+        if cmd == "muted":
+            now = time.time()
+            active = ["• <code>%s</code> — ещё %d мин" % (u, int((t - now) // 60) + 1)
+                      for (c, u), t in muted.items() if c == chat_id and t > now]
+            send_message(chat_id, ("🤐 Замучены:\n" + "\n".join(active)) if active else "Никого нет в муте.")
+            return True
         if cmd in ("mute", "supermute"):
             mins = int(arg) if arg.isdigit() else (1440 if cmd == "supermute" else 10)
             mins = max(1, min(mins, 10080))
             if not tid:
                 send_message(chat_id, "Ответь на сообщение пользователя: <code>/%s %d</code>" % (cmd, mins))
+                return True
+            prob = bot_rights_problem(chat_id)
+            if prob:
+                send_message(chat_id, "🛡 Мут не сработает: %s.\n"
+                                      "Сделай бота админом с правами «Ограничивать участников» и «Удалять сообщения»." %
+                             html.escape(prob))
                 return True
             member = api_call("getChatMember", {"chat_id": chat_id, "user_id": tid})
             if member and member.get("status") in ("administrator", "creator"):
@@ -1830,6 +1887,7 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
                                                   "until_date": until})
             if res:
                 muted[(chat_id, tid)] = until
+                save_muted()
                 send_message(chat_id, "🤐 %s в муте на %d мин. Каждое сообщение удаляется." %
                              (html.escape(tname), mins))
             else:
@@ -1840,6 +1898,7 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
                 send_message(chat_id, "Ответь на сообщение пользователя: <code>/unmute</code>")
                 return True
             muted.pop((chat_id, tid), None)
+            save_muted()
             res = api_call("restrictChatMember", {"chat_id": chat_id, "user_id": tid,
                                                   "permissions": FULL_PERMS})
             send_message(chat_id, ("🔊 %s размучен." % html.escape(tname)) if res
@@ -1890,6 +1949,7 @@ def handle_message(msg):
     if until:
         if time.time() >= until:
             muted.pop((chat_id, uid), None)
+            save_muted()
         else:
             api_call("deleteMessage", {"chat_id": chat_id, "message_id": msg.get("message_id")})
             return
@@ -2425,19 +2485,21 @@ def main():
         print("ERROR: set BOT_TOKEN env var (get it from @BotFather). See README.md")
         raise SystemExit(1)
     load_stats()
+    load_muted()
     start_health_server()
     start_self_ping()
-    global BOT_USERNAME
+    global BOT_USERNAME, BOT_ID
     me = api_call("getMe", {}, timeout=15)
-    if me and me.get("username"):
-        BOT_USERNAME = me["username"]
+    if me:
+        BOT_ID = me.get("id")
+        BOT_USERNAME = me.get("username") or BOT_USERNAME
     print("bot started (@%s), polling..." % (BOT_USERNAME or "?"))
     offset = 0
     while True:
         try:
             res = api_call("getUpdates",
                            {"offset": offset, "timeout": 30,
-                            "allowed_updates": ["message", "callback_query",
+                            "allowed_updates": ["message", "edited_message", "callback_query",
                                                 "business_connection", "business_message"]},
                            timeout=40)
             if res is None or res is False:  # network/API down: back off
@@ -2449,6 +2511,12 @@ def main():
                         handle_message(upd["message"])
                     elif "callback_query" in upd:
                         handle_callback(upd["callback_query"])
+                    elif "edited_message" in upd:
+                        em = upd["edited_message"]
+                        cid = (em.get("chat") or {}).get("id")
+                        euid = (em.get("from") or {}).get("id")
+                        if muted.get((cid, euid), 0) > time.time():
+                            api_call("deleteMessage", {"chat_id": cid, "message_id": em.get("message_id")})
                     elif "business_connection" in upd:
                         handle_business_connection(upd["business_connection"])
                     elif "business_message" in upd:

@@ -185,6 +185,16 @@ def test_tools():
     assert handled
     bot.antispam.pop(-55)
     bot.recent_msgs.pop((-55, 1), None)
+    # muted list survives a restart via muted.json
+    import tempfile
+    bot.MUTED_PATH = tempfile.mktemp(suffix="muted.json")
+    bot.muted.clear()
+    bot.muted[(-5, 7)] = time.time() + 600
+    bot.save_muted()
+    bot.muted.clear()
+    bot.load_muted()
+    assert (-5, 7) in bot.muted
+    bot.muted.clear()
     assert len(bot.anim_frames("Привет")) > 5
     assert any("<b>" in f for f in bot.anim_frames("Привет"))
     # typewriter: growing prefixes, cursor, final frame without cursor

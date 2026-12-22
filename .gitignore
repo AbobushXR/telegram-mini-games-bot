@@ -3,3 +3,4 @@ __pycache__/
 bot.log
 .minigames_token
 stats.json
+muted.json
