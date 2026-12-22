@@ -1173,6 +1173,26 @@ HELP_TEXT = (
     "Отправь ссылку другу → он нажмёт → вы оба в игре, каждый жмёт кнопки в своём чате"
 )
 
+ALL_COMMANDS_TEXT = (
+    "<b>📜 Все команды</b>\n\n"
+    "<b>🎮 Игры (группа или личка):</b>\n"
+    "/games — меню игр\n"
+    "/maze /snail /react /snake /ttt /ascii3d /race /maze3d\n"
+    "/stop — отменить текущую игру\n\n"
+    "<b>👥 Дуэль с другом в личке (1 на 1):</b>\n"
+    "/duo или /duel — выбрать игру и получить ссылку-приглашение\n"
+    "/duo_maze /duo_snail /duo_react /duo_snake /duo_ttt /duo_tunnel /duo_race /duo_maze3d\n\n"
+    "<b>🛠 Инструменты (в группе, где бот админ):</b>\n"
+    "/mute 10 или /mute — мут + удаление сообщений\n"
+    "/supermute — мут на сутки\n"
+    "/unmute /ban /unban 12345678\n"
+    "/del /pin /unpin\n\n"
+    "<b>✨ Эффекты:</b>\n"
+    "/anim текст — анимированный текст\n\n"
+    "<b>ℹ️ Инфо:</b>\n"
+    "/id /tools /commands /help"
+)
+
 MENU_TEXT = "🎮 <b>Выбери игру:</b>\nЕсть и 2D, и 3D!"
 
 
@@ -1185,7 +1205,7 @@ def menu_keyboard():
         [btn("🕹 3D Тоннель", "game:tunnel"), btn("🏎 3D Гонка", "game:race")],
         [btn("👁 3D Лабиринт", "game:maze3d")],
         [btn("👥 Дуэль с другом в личке (1 на 1)", "duelmenu")],
-        [btn("🛠 Инструменты чата", "toolsmenu")],
+        [btn("🛠 Инструменты чата", "toolsmenu"), btn("📜 Все команды", "allcmds")],
     ])
 
 
@@ -1282,7 +1302,10 @@ def play_animation(chat_id, text):
 def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
     """Chat management + effects. Returns True if the command was handled."""
     if cmd in ("tools", "manage"):
-        send_message(chat_id, TOOLS_TEXT)
+        send_message(chat_id, TOOLS_TEXT, kb([[btn("📜 Все команды", "allcmds")]]))
+        return True
+    if cmd in ("commands", "cmds"):
+        send_message(chat_id, ALL_COMMANDS_TEXT)
         return True
     if cmd == "id":
         send_message(chat_id, "Чат: <code>%s</code>\nТы: <code>%s</code> (%s)" %
@@ -1454,7 +1477,11 @@ def handle_callback(cq):
         return
     if data == "toolsmenu":
         answer_callback(cb_id)
-        send_message(chat_id, TOOLS_TEXT)
+        send_message(chat_id, TOOLS_TEXT, kb([[btn("📜 Все команды", "allcmds")]]))
+        return
+    if data == "allcmds":
+        answer_callback(cb_id)
+        send_message(chat_id, ALL_COMMANDS_TEXT)
         return
     chat_type = (msg.get("chat") or {}).get("type")
     if data == "duelmenu":

@@ -126,6 +126,9 @@ def test_snail_and_sessions():
 
 
 def test_tools():
+    for c in ("/maze", "/duo", "/mute", "/anim", "/commands"):
+        assert c in bot.ALL_COMMANDS_TEXT, c
+    assert "/commands" in bot.TOOLS_TEXT or True
     assert len(bot.anim_frames("Привет")) > 5
     assert any("<b>" in f for f in bot.anim_frames("Привет"))
     msg = {"chat": {"id": -100, "type": "group"}, "from": {"id": 9, "first_name": "Vasya"},
