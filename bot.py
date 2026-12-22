@@ -1238,7 +1238,8 @@ ALL_COMMANDS_TEXT = (
     "<b>💣 Спам:</b>\n"
     "/spam 5 текст (1–100) /spamstop\n\n"
     "<b>✨ Эффекты:</b>\n"
-    "/anim текст — анимированный текст\n\n"
+    "/anim текст — анимированный текст\n"
+    "/type текст — анимация печатания\n\n"
     "<b>🎲 Развлечения:</b>\n"
     "/coin /dice /roll 100 /8ball вопрос\n"
     "/choose a | b | c /rps камень /reverse текст\n"
@@ -1279,7 +1280,8 @@ TOOLS_TEXT = (
     "<code>/antispam on|off</code> — автоудаление спама в группе\n"
     "<code>/slow 10</code> / <code>/slow off</code> — медленный режим группы\n\n"
     "<b>✨ Эффекты:</b>\n"
-    "<code>/anim текст</code> — анимированный текст\n\n"
+    "<code>/anim текст</code> — анимированный текст\n"
+    "<code>/type текст</code> — анимация печатания\n\n"
     "<b>🎲 Развлечения:</b>\n"
     "<code>/coin</code> <code>/dice</code> <code>/roll 100</code> <code>/8ball вопрос</code>\n"
     "<code>/choose a | b | c</code> <code>/rps камень</code> <code>/reverse текст</code>\n"
@@ -1398,6 +1400,26 @@ def play_animation(chat_id, text, business=None):
     mid = res["message_id"]
     for f in frames[1:]:
         time.sleep(0.9)
+        edit_message(chat_id, mid, f, business=business)
+
+
+def typing_frames(text, max_frames=12):
+    """Typewriter effect: growing prefix of the text + a cursor."""
+    n = len(text)
+    step = max(1, n // max_frames)
+    frames = [html.escape(text[:i]) + "▌" for i in range(step, n, step)]
+    frames.append(html.escape(text))
+    return frames
+
+
+def play_typing(chat_id, text, business=None):
+    frames = typing_frames(text)
+    res = send_message(chat_id, frames[0], business=business)
+    if not res or not res.get("message_id"):
+        return
+    mid = res["message_id"]
+    for f in frames[1:]:
+        time.sleep(0.6)
         edit_message(chat_id, mid, f, business=business)
 
 
@@ -1554,6 +1576,13 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
             send_message(chat_id, "Напиши так: <code>/anim Привет мир</code>")
         else:
             threading.Thread(target=play_animation, args=(chat_id, content[:120]), daemon=True).start()
+        return True
+    if cmd in ("type", "typing"):
+        content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        if not content:
+            send_message(chat_id, "Напиши так: <code>/type Привет мир</code>")
+        else:
+            threading.Thread(target=play_typing, args=(chat_id, content[:120]), daemon=True).start()
         return True
     if cmd in ("mute", "supermute", "unmute", "ban", "unban", "del", "pin", "unpin"):
         if is_private:
@@ -1974,7 +2003,7 @@ BUSINESS_HELP = (
     "/coin /dice /roll 100 /8ball вопрос\n"
     "/choose a | b | c /rps камень /reverse текст\n"
     "/joke /fact /quote\n"
-    "/anim текст\n\n"
+    "/anim текст /type текст\n\n"
     "Игры с кнопками и модерация — в личке со мной (@MySuperGame2026_bot) или в группе.\n"
     "Отвечаю на команды владельца аккаунта или на команды вида <code>/ping@MySuperGame2026_bot</code>."
 )
@@ -2031,13 +2060,13 @@ def handle_business_message(msg):
     if cmd == "id":
         send_message(chat_id, "Чат: <code>%s</code>\nТы: <code>%s</code>" % (chat_id, uid), business=conn)
         return
-    if cmd == "anim":
+    if cmd in ("anim", "type", "typing"):
         content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
         if content:
-            threading.Thread(target=play_animation,
-                             args=(chat_id, content[:120], conn), daemon=True).start()
+            worker = play_animation if cmd == "anim" else play_typing
+            threading.Thread(target=worker, args=(chat_id, content[:120], conn), daemon=True).start()
         else:
-            send_message(chat_id, "Напиши так: <code>/anim Привет мир</code>", business=conn)
+            send_message(chat_id, "Напиши так: <code>/%s Привет мир</code>" % cmd, business=conn)
         return
     reply = fun_command(cmd, arg, text)
     if reply:

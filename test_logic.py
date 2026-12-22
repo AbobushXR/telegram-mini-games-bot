@@ -156,6 +156,12 @@ def test_tools():
     bot.recent_msgs.pop((-55, 1), None)
     assert len(bot.anim_frames("Привет")) > 5
     assert any("<b>" in f for f in bot.anim_frames("Привет"))
+    # typewriter: growing prefixes, cursor, final frame without cursor
+    tf = bot.typing_frames("Привет мир")
+    assert tf[-1] == "Привет мир" and "▌" not in tf[-1]
+    assert all(len(f) > 0 for f in tf) and any("▌" in f for f in tf)
+    assert tf[0].startswith("П")
+    assert len(bot.typing_frames("x" * 200)) <= 13  # capped frame count
     msg = {"chat": {"id": -100, "type": "group"}, "from": {"id": 9, "first_name": "Vasya"},
            "message_id": 5, "text": "болтаю"}
     bot.muted[(-100, 9)] = time.time() + 600
