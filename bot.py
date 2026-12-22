@@ -173,11 +173,13 @@ def send_message(chat_id, text, kb=None, business=None):
     return api_call("sendMessage", payload)
 
 
-def edit_message(chat_id, msg_id, text, kb=None):
+def edit_message(chat_id, msg_id, text, kb=None, business=None):
     payload = {"chat_id": chat_id, "message_id": msg_id, "text": text,
                "parse_mode": "HTML", "disable_web_page_preview": True}
     if kb:
         payload["reply_markup"] = kb
+    if business:
+        payload["business_connection_id"] = business
     return api_call("editMessageText", payload)
 
 
@@ -1238,7 +1240,9 @@ ALL_COMMANDS_TEXT = (
     "<b>✨ Эффекты:</b>\n"
     "/anim текст — анимированный текст\n\n"
     "<b>🎲 Развлечения:</b>\n"
-    "/coin /dice /roll 100 /8ball вопрос\n\n"
+    "/coin /dice /roll 100 /8ball вопрос\n"
+    "/choose a | b | c /rps камень /reverse текст\n"
+    "/joke /fact /quote\n\n"
     "<b>ℹ️ Инфо:</b>\n"
     "/id /ping /uptime /tools /commands /help\n\n"
     "🌐 Сайт со счётчиком: https://mysupergame2026-bot.onrender.com"
@@ -1277,7 +1281,9 @@ TOOLS_TEXT = (
     "<b>✨ Эффекты:</b>\n"
     "<code>/anim текст</code> — анимированный текст\n\n"
     "<b>🎲 Развлечения:</b>\n"
-    "<code>/coin</code> <code>/dice</code> <code>/roll 100</code> <code>/8ball вопрос</code>\n\n"
+    "<code>/coin</code> <code>/dice</code> <code>/roll 100</code> <code>/8ball вопрос</code>\n"
+    "<code>/choose a | b | c</code> <code>/rps камень</code> <code>/reverse текст</code>\n"
+    "<code>/joke</code> <code>/fact</code> <code>/quote</code>\n\n"
     "<b>ℹ️ Инфо:</b>\n"
     "<code>/id</code> <code>/ping</code> <code>/uptime</code>\n\n"
     "Про чат-автоматизацию: Syntra работает через настройку Telegram «Автоматизация чатов», "
@@ -1381,18 +1387,93 @@ def anim_frames(text):
     return frames
 
 
-def play_animation(chat_id, text):
+def play_animation(chat_id, text, business=None):
     frames = anim_frames(text)
     if len(frames) > 10:
         step = len(frames) / 10.0
         frames = [frames[int(k * step)] for k in range(10)]
-    res = send_message(chat_id, frames[0])
+    res = send_message(chat_id, frames[0], business=business)
     if not res or not res.get("message_id"):
         return
     mid = res["message_id"]
     for f in frames[1:]:
         time.sleep(0.9)
-        edit_message(chat_id, mid, f)
+        edit_message(chat_id, mid, f, business=business)
+
+
+JOKES = [
+    "Почему программисты путают Хэллоуин и Рождество? Потому что Oct 31 == Dec 25.",
+    "Оптимист: стакан наполовину полон. Пессимист: наполовину пуст. Программист: стакан в два раза больше, чем нужно.",
+    "Я не ленивый, я в энергосберегающем режиме.",
+    "Улитка опоздала на работу — у неё был медленный интернет.",
+    "Змейка съела яблоко и задумалась о смысле жизни.",
+]
+FACTS = [
+    "У осьминога три сердца.",
+    "Мёд не портится: находили съедобный мёд возрастом 3000 лет.",
+    "Свет от Солнца летит до Земли около 8 минут.",
+    "В Python есть модуль antigravity: import antigravity открывает комикс.",
+    "У улиток тысячи мелких зубов на языке-тёрке.",
+]
+QUOTES = [
+    "«Не откладывай на завтра то, что можно отложить на послезавтра.»",
+    "«Работает? Не трогай!»",
+    "«Простота лучше сложности.»",
+    "«Играй, пока играется.»",
+]
+
+
+def fun_command(cmd, arg, text):
+    """Simple chat commands shared by normal and business (secretary) chats."""
+    if cmd == "ping":
+        return "🏓 Понг! Бот на связи."
+    if cmd == "uptime":
+        secs = int(time.time() - START_TS)
+        return "⏱ Работаю: %d ч %d мин" % (secs // 3600, secs % 3600 // 60)
+    if cmd == "coin":
+        return "🪙 <b>%s</b>" % random.choice(["Орёл!", "Решка!"])
+    if cmd == "dice":
+        return "🎲 Выпало: <b>%d</b>" % random.randint(1, 6)
+    if cmd == "roll":
+        hi = clamp_count(arg, default=100, lo=1, hi=1000000)
+        return "🎰 1..%d → <b>%d</b>" % (hi, random.randint(1, hi))
+    if cmd == "8ball":
+        q = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        if not q:
+            return "🎱 Напиши вопрос: <code>/8ball Сыграем?</code>"
+        return "🎱 %s\n<b>%s</b>" % (html.escape(q), random.choice(
+            ["Да ✅", "Нет ❌", "Возможно 🤔", "Точно да!", "Не рассчитывай",
+             "Спроси позже", "Скорее да", "Скорее нет"]))
+    if cmd == "choose":
+        rest = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        opts = [o.strip() for o in (rest.split("|") if "|" in rest else rest.split()) if o.strip()]
+        if len(opts) < 2:
+            return "Дай варианты: <code>/choose пицца | суши | бургер</code>"
+        return "🤔 Я выбираю: <b>%s</b>" % html.escape(random.choice(opts))
+    if cmd == "rps":
+        moves = {"камень": "✊", "rock": "✊", "ножницы": "✌️", "scissors": "✌️",
+                 "бумага": "✋", "paper": "✋"}
+        user = moves.get(arg.lower())
+        if not user:
+            return "Играй так: <code>/rps камень</code>, <code>/rps ножницы</code> или <code>/rps бумага</code>"
+        botm = random.choice(["✊", "✌️", "✋"])
+        if user == botm:
+            res = "Ничья 🤝"
+        elif (user, botm) in (("✊", "✌️"), ("✌️", "✋"), ("✋", "✊")):
+            res = "Ты выиграл! 🏆"
+        else:
+            res = "Я выиграл! 🤖"
+        return "Ты: %s  Я: %s\n<b>%s</b>" % (user, botm, res)
+    if cmd == "reverse":
+        rest = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        return html.escape(rest[::-1]) if rest else "Напиши: <code>/reverse привет</code>"
+    if cmd == "joke":
+        return "😂 " + html.escape(random.choice(JOKES))
+    if cmd == "fact":
+        return "🧠 " + html.escape(random.choice(FACTS))
+    if cmd == "quote":
+        return "💬 " + html.escape(random.choice(QUOTES))
+    return None
 
 
 def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
@@ -1407,31 +1488,9 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
         send_message(chat_id, "Чат: <code>%s</code>\nТы: <code>%s</code> (%s)" %
                      (chat_id, uid, html.escape(name)))
         return True
-    if cmd == "ping":
-        send_message(chat_id, "🏓 Понг! Бот на связи.")
-        return True
-    if cmd == "uptime":
-        secs = int(time.time() - START_TS)
-        send_message(chat_id, "⏱ Работаю: %d ч %d мин" % (secs // 3600, secs % 3600 // 60))
-        return True
-    if cmd == "coin":
-        send_message(chat_id, "🪙 <b>%s</b>" % random.choice(["Орёл!", "Решка!"]))
-        return True
-    if cmd == "dice":
-        send_message(chat_id, "🎲 Выпало: <b>%d</b>" % random.randint(1, 6))
-        return True
-    if cmd == "roll":
-        hi = clamp_count(arg, default=100, lo=1, hi=1000000)
-        send_message(chat_id, "🎰 1..%d → <b>%d</b>" % (hi, random.randint(1, hi)))
-        return True
-    if cmd == "8ball":
-        q = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
-        if not q:
-            send_message(chat_id, "🎱 Напиши вопрос: <code>/8ball Сыграем?</code>")
-        else:
-            send_message(chat_id, "🎱 %s\n<b>%s</b>" % (html.escape(q), random.choice(
-                ["Да ✅", "Нет ❌", "Возможно 🤔", "Точно да!", "Не рассчитывай",
-                 "Спроси позже", "Скорее да", "Скорее нет"])))
+    reply = fun_command(cmd, arg, text)
+    if reply:
+        send_message(chat_id, reply)
         return True
     if cmd in ("spam", "spamstop"):
         if cmd == "spamstop":
@@ -1912,7 +1971,10 @@ BUSINESS_HELP = (
     "Я подключён к аккаунту через «Автоматизацию чатов» Telegram.\n\n"
     "Простые команды в чатах:\n"
     "/ping /id /uptime\n"
-    "/coin /dice /roll 100 /8ball вопрос\n\n"
+    "/coin /dice /roll 100 /8ball вопрос\n"
+    "/choose a | b | c /rps камень /reverse текст\n"
+    "/joke /fact /quote\n"
+    "/anim текст\n\n"
     "Игры с кнопками и модерация — в личке со мной (@MySuperGame2026_bot) или в группе.\n"
     "Отвечаю на команды владельца аккаунта или на команды вида <code>/ping@MySuperGame2026_bot</code>."
 )
@@ -1925,6 +1987,20 @@ def handle_business_connection(bc):
         print("[business] chat automation connected for user", uid)
     else:
         business_conns.pop(uid, None)
+
+
+def business_owner(conn):
+    """Who owns this business connection? Cached, re-learned after restarts."""
+    for oid, cid in business_conns.items():
+        if cid == conn:
+            return oid
+    res = api_call("getBusinessConnection", {"business_connection_id": conn})
+    if res:
+        uid = (res.get("user") or {}).get("id")
+        if uid:
+            business_conns[uid] = res.get("id") or conn
+            return uid
+    return None
 
 
 def handle_business_message(msg):
@@ -1940,14 +2016,10 @@ def handle_business_message(msg):
     uid = user.get("id", 0)
     if not text.startswith("/"):
         return
-    owner = None
-    for oid, cid in business_conns.items():
-        if cid == conn:
-            owner = oid
-            break
+    owner = business_owner(conn)
     parts = text.split()
     addressed = "@" in parts[0]
-    if uid != owner and not addressed:
+    if owner is not None and uid != owner and not addressed:
         return
     if uid and not user.get("is_bot"):
         touch_stats(uid)
@@ -1955,28 +2027,21 @@ def handle_business_message(msg):
     arg = parts[1] if len(parts) > 1 else ""
     if cmd in ("start", "help", "secretary", "commands"):
         send_message(chat_id, BUSINESS_HELP, business=conn)
-    elif cmd == "ping":
-        send_message(chat_id, "🏓 Понг!", business=conn)
-    elif cmd == "id":
+        return
+    if cmd == "id":
         send_message(chat_id, "Чат: <code>%s</code>\nТы: <code>%s</code>" % (chat_id, uid), business=conn)
-    elif cmd == "uptime":
-        secs = int(time.time() - START_TS)
-        send_message(chat_id, "⏱ %d ч %d мин" % (secs // 3600, secs % 3600 // 60), business=conn)
-    elif cmd == "coin":
-        send_message(chat_id, "🪙 <b>%s</b>" % random.choice(["Орёл!", "Решка!"]), business=conn)
-    elif cmd == "dice":
-        send_message(chat_id, "🎲 Выпало: <b>%d</b>" % random.randint(1, 6), business=conn)
-    elif cmd == "roll":
-        hi = clamp_count(arg, default=100, lo=1, hi=1000000)
-        send_message(chat_id, "🎰 1..%d → <b>%d</b>" % (hi, random.randint(1, hi)), business=conn)
-    elif cmd == "8ball":
-        q = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
-        if q:
-            send_message(chat_id, "🎱 %s\n<b>%s</b>" % (html.escape(q), random.choice(
-                ["Да ✅", "Нет ❌", "Возможно 🤔", "Точно да!", "Не рассчитывай",
-                 "Спроси позже", "Скорее да", "Скорее нет"])), business=conn)
+        return
+    if cmd == "anim":
+        content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        if content:
+            threading.Thread(target=play_animation,
+                             args=(chat_id, content[:120], conn), daemon=True).start()
         else:
-            send_message(chat_id, "🎱 Напиши вопрос: /8ball Сыграем?", business=conn)
+            send_message(chat_id, "Напиши так: <code>/anim Привет мир</code>", business=conn)
+        return
+    reply = fun_command(cmd, arg, text)
+    if reply:
+        send_message(chat_id, reply, business=conn)
 
 
 # ---------------------------------------------------------------- health server (free hosts)

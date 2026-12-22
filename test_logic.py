@@ -129,8 +129,17 @@ def test_snail_and_sessions():
 
 def test_tools():
     for c in ("/maze", "/duo", "/mute", "/anim", "/commands",
-              "/spam", "/spamstop", "/antispam", "/slow", "/coin", "/8ball", "/ping"):
+              "/spam", "/spamstop", "/antispam", "/slow", "/coin", "/8ball", "/ping",
+              "/choose", "/rps", "/reverse", "/joke", "/fact", "/quote"):
         assert c in bot.ALL_COMMANDS_TEXT, c
+    # fun commands work in normal and business chats
+    assert "🎲" in bot.fun_command("dice", "", "/dice")
+    assert "1..50" in bot.fun_command("roll", "50", "/roll 50")
+    assert "Я выбираю" in bot.fun_command("choose", "", "/choose пицца | суши")
+    assert "Ты:" in bot.fun_command("rps", "камень", "/rps камень")
+    assert bot.fun_command("reverse", "", "/reverse привет") == "тевирп"
+    assert "😂" in bot.fun_command("joke", "", "/joke")
+    assert bot.fun_command("nope", "", "/nope") is None
     # spam count is clamped to 1..100
     assert bot.clamp_count("0") == 1
     assert bot.clamp_count("500") == 100
@@ -194,6 +203,7 @@ def test_business():
     bot.handle_business_message(bmsg(77, "/ping"))          # owner: answered
     bot.handle_business_message(bmsg(99, "/ping"))          # contact, not addressed: ignored
     bot.handle_business_message(bmsg(99, "/ping@MySuperGame2026_bot"))  # addressed: answered
+    bot.handle_business_message(bmsg(77, "/anim привет"))     # animated text works too
     bot.handle_business_message(bmsg(77, "просто текст"))    # not a command
     bot.business_conns.pop(77)
     bot.handle_business_connection({"id": "conn-1", "is_enabled": False, "user": {"id": 77}})
