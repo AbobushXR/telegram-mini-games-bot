@@ -168,6 +168,37 @@ def test_all_games_prepare_render():
         assert text and keyboard["inline_keyboard"], game
 
 
+def test_stats_and_site():
+    import tempfile
+    bot.STATS_PATH = tempfile.mktemp(suffix="stats.json")
+    bot.stats["users"].clear()
+    bot.stats["games"] = 0
+    bot.touch_stats(5)
+    bot.touch_stats(5)
+    bot.touch_stats(6)
+    bot.touch_stats(game=True)
+    assert len(bot.stats["users"]) == 2 and bot.stats["games"] == 1
+    bot.stats["users"].clear()
+    bot.stats["games"] = 0
+    bot.load_stats()  # roundtrip through the saved file
+    assert len(bot.stats["users"]) == 2 and bot.stats["games"] == 1
+    page = bot.SITE_HTML.replace("{{USERS}}", "2").replace("{{GAMES}}", "1")
+    assert "{{" not in page and "человек пользовались ботом" in page
+
+
+def test_business():
+    bot.business_conns[77] = "conn-1"
+    def bmsg(uid, text):
+        return {"business_connection_id": "conn-1", "chat": {"id": 10},
+                "from": {"id": uid, "first_name": "U"}, "text": text}
+    bot.handle_business_message(bmsg(77, "/ping"))          # owner: answered
+    bot.handle_business_message(bmsg(99, "/ping"))          # contact, not addressed: ignored
+    bot.handle_business_message(bmsg(99, "/ping@MySuperGame2026_bot"))  # addressed: answered
+    bot.handle_business_message(bmsg(77, "просто текст"))    # not a command
+    bot.business_conns.pop(77)
+    bot.handle_business_connection({"id": "conn-1", "is_enabled": False, "user": {"id": 77}})
+
+
 def test_duel():
     bot.BOT_USERNAME = "test_bot"
     sess, err = bot.create_duel(111, "snail", 1, "Ann")
@@ -197,5 +228,7 @@ if __name__ == "__main__":
     test_snail_and_sessions(); print("snail map OK")
     test_tools(); print("tools OK")
     test_all_games_prepare_render(); print("all games OK")
+    test_stats_and_site(); print("stats + site OK")
+    test_business(); print("business mode OK")
     test_duel(); print("duel OK")
     print("ALL OK")

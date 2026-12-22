@@ -45,8 +45,44 @@ antispam = {}             # chat_id -> True when anti-spam is on
 recent_msgs = {}          # (chat_id, user_id) -> [(ts, text)]
 antispam_warned = {}       # (chat_id, user_id) -> ts of last warning
 spam_flags = {}           # chat_id -> threading.Event to stop a running /spam
+business_conns = {}       # user_id -> business connection id (chat automation)
 lock = threading.Lock()   # guards sessions + edits
 START_TS = time.time()
+
+# ---- usage stats (shown on the website at https://mysupergame2026-bot.onrender.com)
+STATS_PATH = os.environ.get("STATS_PATH", os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "stats.json"))
+stats = {"users": set(), "games": 0}
+
+
+def load_stats():
+    try:
+        with open(STATS_PATH, encoding="utf-8") as f:
+            d = json.load(f)
+        stats["users"] = set(int(x) for x in d.get("users", []))
+        stats["games"] = int(d.get("games", 0))
+    except Exception:
+        pass
+
+
+def save_stats():
+    try:
+        with open(STATS_PATH, "w", encoding="utf-8") as f:
+            json.dump({"users": sorted(stats["users"]), "games": stats["games"]}, f)
+    except Exception as e:
+        print("[stats]", e)
+
+
+def touch_stats(uid=None, game=False):
+    changed = False
+    if uid and uid not in stats["users"]:
+        stats["users"].add(uid)
+        changed = True
+    if game:
+        stats["games"] += 1
+        changed = True
+    if changed:
+        save_stats()
 
 PLAYER_EMOJI = ["🔴", "🔵", "🟢", "🟠", "🟣", "🟡", "⚫", "⚪"]
 PLAYER_LETTER = "ABCDEFGH"
@@ -127,11 +163,13 @@ def api_call(method, payload=None, timeout=35):
     return _api_client.call(method, payload)
 
 
-def send_message(chat_id, text, kb=None):
+def send_message(chat_id, text, kb=None, business=None):
     payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML",
                "disable_web_page_preview": True}
     if kb:
         payload["reply_markup"] = kb
+    if business:  # replying on behalf of a business account (chat automation)
+        payload["business_connection_id"] = business
     return api_call("sendMessage", payload)
 
 
@@ -1148,6 +1186,7 @@ def start_game(sess):
     prepare_game(sess)
     sess["stage"] = "playing"
     sess["start_time"] = time.time()
+    touch_stats(game=True)
     update_message(sess, force=True)
     if sess["game"] in TICK_GAMES:
         threading.Thread(target=tick_loop, args=(sess["chat_id"],), daemon=True).start()
@@ -1201,7 +1240,8 @@ ALL_COMMANDS_TEXT = (
     "<b>🎲 Развлечения:</b>\n"
     "/coin /dice /roll 100 /8ball вопрос\n\n"
     "<b>ℹ️ Инфо:</b>\n"
-    "/id /ping /uptime /tools /commands /help"
+    "/id /ping /uptime /tools /commands /help\n\n"
+    "🌐 Сайт со счётчиком: https://mysupergame2026-bot.onrender.com"
 )
 
 MENU_TEXT = "🎮 <b>Выбери игру:</b>\nЕсть и 2D, и 3D!"
@@ -1528,6 +1568,8 @@ def handle_message(msg):
     user = msg.get("from", {})
     uid = user.get("id", 0)
     name = user.get("first_name") or "Игрок"
+    if uid and not user.get("is_bot"):
+        touch_stats(uid)
 
     # super-mute: everything from a muted user is deleted
     until = muted.get((chat_id, uid))
@@ -1603,6 +1645,8 @@ def handle_callback(cq):
     user = cq.get("from", {})
     uid = user.get("id", 0)
     name = user.get("first_name") or "Игрок"
+    if uid and not user.get("is_bot"):
+        touch_stats(uid)
     msg = cq.get("message") or {}
     chat_id = (msg.get("chat") or {}).get("id")
     if chat_id is None:
@@ -1861,16 +1905,146 @@ def handle_callback(cq):
                     update_message(sess, force=True)
 
 
+# ---------------------------------------------------------------- business mode (chat automation)
+
+BUSINESS_HELP = (
+    "<b>🤖 Секретарь-режим</b>\n"
+    "Я подключён к аккаунту через «Автоматизацию чатов» Telegram.\n\n"
+    "Простые команды в чатах:\n"
+    "/ping /id /uptime\n"
+    "/coin /dice /roll 100 /8ball вопрос\n\n"
+    "Игры с кнопками и модерация — в личке со мной (@MySuperGame2026_bot) или в группе.\n"
+    "Отвечаю на команды владельца аккаунта или на команды вида <code>/ping@MySuperGame2026_bot</code>."
+)
+
+
+def handle_business_connection(bc):
+    uid = (bc.get("user") or {}).get("id")
+    if bc.get("is_enabled"):
+        business_conns[uid] = bc.get("id")
+        print("[business] chat automation connected for user", uid)
+    else:
+        business_conns.pop(uid, None)
+
+
+def handle_business_message(msg):
+    """Messages from chats connected via Telegram 'Автоматизация чатов'.
+
+    We only answer commands sent by the account owner or addressed to us
+    explicitly (@MySuperGame2026_bot), so contacts' commands stay untouched.
+    """
+    conn = msg.get("business_connection_id")
+    chat_id = (msg.get("chat") or {}).get("id")
+    text = (msg.get("text") or "").strip()
+    user = msg.get("from") or {}
+    uid = user.get("id", 0)
+    if not text.startswith("/"):
+        return
+    owner = None
+    for oid, cid in business_conns.items():
+        if cid == conn:
+            owner = oid
+            break
+    parts = text.split()
+    addressed = "@" in parts[0]
+    if uid != owner and not addressed:
+        return
+    if uid and not user.get("is_bot"):
+        touch_stats(uid)
+    cmd = parts[0].split("@")[0].lower().lstrip("/")
+    arg = parts[1] if len(parts) > 1 else ""
+    if cmd in ("start", "help", "secretary", "commands"):
+        send_message(chat_id, BUSINESS_HELP, business=conn)
+    elif cmd == "ping":
+        send_message(chat_id, "🏓 Понг!", business=conn)
+    elif cmd == "id":
+        send_message(chat_id, "Чат: <code>%s</code>\nТы: <code>%s</code>" % (chat_id, uid), business=conn)
+    elif cmd == "uptime":
+        secs = int(time.time() - START_TS)
+        send_message(chat_id, "⏱ %d ч %d мин" % (secs // 3600, secs % 3600 // 60), business=conn)
+    elif cmd == "coin":
+        send_message(chat_id, "🪙 <b>%s</b>" % random.choice(["Орёл!", "Решка!"]), business=conn)
+    elif cmd == "dice":
+        send_message(chat_id, "🎲 Выпало: <b>%d</b>" % random.randint(1, 6), business=conn)
+    elif cmd == "roll":
+        hi = clamp_count(arg, default=100, lo=1, hi=1000000)
+        send_message(chat_id, "🎰 1..%d → <b>%d</b>" % (hi, random.randint(1, hi)), business=conn)
+    elif cmd == "8ball":
+        q = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        if q:
+            send_message(chat_id, "🎱 %s\n<b>%s</b>" % (html.escape(q), random.choice(
+                ["Да ✅", "Нет ❌", "Возможно 🤔", "Точно да!", "Не рассчитывай",
+                 "Спроси позже", "Скорее да", "Скорее нет"])), business=conn)
+        else:
+            send_message(chat_id, "🎱 Напиши вопрос: /8ball Сыграем?", business=conn)
+
+
 # ---------------------------------------------------------------- health server (free hosts)
 
+SITE_HTML = """<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MySuperGame2026 Bot</title>
+<style>
+  *{box-sizing:border-box;margin:0}
+  body{min-height:100vh;display:flex;align-items:center;justify-content:center;
+       font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+       background:radial-gradient(circle at 20% 10%,#1d2a4d,#0b1020 60%);color:#eaf0ff;padding:20px}
+  .card{width:100%;max-width:420px;text-align:center;background:rgba(255,255,255,.06);
+        border:1px solid rgba(255,255,255,.12);border-radius:24px;padding:36px 24px;
+        box-shadow:0 20px 60px rgba(0,0,0,.45)}
+  .logo{font-size:44px}
+  h1{font-size:22px;margin:10px 0 2px}
+  .sub{color:#9fb0d0;font-size:14px}
+  .num{font-size:72px;font-weight:800;margin:22px 0 0;line-height:1;
+       background:linear-gradient(90deg,#4facfe,#00f2fe);-webkit-background-clip:text;
+       background-clip:text;color:transparent}
+  .label{color:#9fb0d0;margin-top:6px}
+  .games{margin-top:18px;font-size:15px;color:#c7d4ee}
+  a.btn{display:inline-block;margin-top:26px;padding:13px 26px;border-radius:14px;
+        background:linear-gradient(90deg,#2aabee,#229ed9);color:#fff;
+        text-decoration:none;font-weight:600}
+  .foot{margin-top:20px;font-size:12px;color:#5f6f92}
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="logo">🎮</div>
+    <h1>MySuperGame2026</h1>
+    <div class="sub">Telegram-бот с мини-играми</div>
+    <div class="num">{{USERS}}</div>
+    <div class="label">человек пользовались ботом</div>
+    <div class="games">🕹 Игр сыграно: <b>{{GAMES}}</b></div>
+    <a class="btn" href="https://t.me/MySuperGame2026_bot">Открыть бота в Telegram</a>
+    <div class="foot">Счётчик обновляется автоматически</div>
+  </div>
+</body>
+</html>
+"""
+
+
 class HealthHandler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        body = b"OK: telegram-mini-games-bot running\n"
+    def _send(self, body, ctype):
         self.send_response(200)
-        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path.startswith("/stats"):  # machine-readable numbers
+            body = json.dumps({"users": len(stats["users"]),
+                               "games": stats["games"]}).encode()
+            self._send(body, "application/json")
+            return
+        if self.path.startswith("/health"):
+            self._send(b"OK: telegram-mini-games-bot running\n", "text/plain")
+            return
+        page = SITE_HTML.replace("{{USERS}}", str(len(stats["users"]))).replace(
+            "{{GAMES}}", str(stats["games"]))
+        self._send(page.encode("utf-8"), "text/html; charset=utf-8")
 
     def log_message(self, *a):
         pass
@@ -1919,6 +2093,7 @@ def main():
     if not TOKEN:
         print("ERROR: set BOT_TOKEN env var (get it from @BotFather). See README.md")
         raise SystemExit(1)
+    load_stats()
     start_health_server()
     start_self_ping()
     global BOT_USERNAME
@@ -1931,7 +2106,8 @@ def main():
         try:
             res = api_call("getUpdates",
                            {"offset": offset, "timeout": 30,
-                            "allowed_updates": ["message", "callback_query"]},
+                            "allowed_updates": ["message", "callback_query",
+                                                "business_connection", "business_message"]},
                            timeout=40)
             if res is None or res is False:  # network/API down: back off
                 time.sleep(2)
@@ -1942,6 +2118,10 @@ def main():
                         handle_message(upd["message"])
                     elif "callback_query" in upd:
                         handle_callback(upd["callback_query"])
+                    elif "business_connection" in upd:
+                        handle_business_connection(upd["business_connection"])
+                    elif "business_message" in upd:
+                        handle_business_message(upd["business_message"])
                 except Exception as e:
                     print("update error:", e)
         except KeyboardInterrupt:
