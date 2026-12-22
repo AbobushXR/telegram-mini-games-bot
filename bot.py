@@ -2,19 +2,18 @@
 """
 Telegram Mini Games Bot — stdlib only (no pip dependencies).
 
-Games (group or private chat):
-  /maze     — maze race: arrows, first to the exit wins
-  /snail    — snail tap race: mash the button, first to finish wins
-  /ascii3d  — ASCII 3D tunnel: dodge incoming blocks, last alive wins
-
-Run:  BOT_TOKEN=xxxx python3 bot.py
-Hosting: Render / Railway / Docker / any VPS. See README.md.
-If PORT is set, a tiny HTTP health server is started (needed for free web hosts).
+Games (group, private solo, or 1v1 duel between two private chats):
+  /maze     🌀 maze race          /snail  🐌 snail tap race
+  /react    🎯 reaction          /snake  🐍 snake arena
+  /ttt      ⭕ tic-tac-toe        /ascii3d 🕹 3D Тоннель
+  /race     🏎 3D Гонка           /maze3d 👁 3D Лабиринт
+Run:  BOT_TOKEN=xxxx python3 bot.py   (see README.md for hosting)
 """
 
 import html
 import http.client
 import json
+import math
 import os
 import random
 import ssl
@@ -29,28 +28,35 @@ BOT_USERNAME = os.environ.get("BOT_USERNAME", "").strip().lstrip("@")
 
 MAX_PLAYERS = 8
 MAZE_W, MAZE_H = 13, 13
+M3D_W, M3D_H = 21, 15
 SNAIL_TRACK = 18
-TUNNEL_TIME = 75          # seconds, then tunnel game ends
+TUNNEL_TIME = 75
 TUNNEL_HEARTS = 3
+RACE_TIME = 75
+SNAKE_TIME = 90
+SNAKE_W, SNAKE_H = 17, 11
+REACT_TIMEOUT = 8
 
-sessions = {}             # chat_id -> session dict (duel: BOTH chats map to one session)
+sessions = {}             # chat_id -> session (duel: BOTH chats map to one session)
 pending_duels = {}        # invite code -> creator chat_id
 lock = threading.Lock()   # guards sessions + edits
 
 PLAYER_EMOJI = ["🔴", "🔵", "🟢", "🟠", "🟣", "🟡", "⚫", "⚪"]
 PLAYER_LETTER = "ABCDEFGH"
 
+DIRS = [(1, 0), (0, 1), (-1, 0), (0, -1)]   # east, south, west, north
+
+TICK_GAMES = ("tunnel", "race", "snake")
+
 
 # ---------------------------------------------------------------- Bot API
 
 class _TelegramClient:
-    """One persistent HTTPS connection to api.telegram.org.
+    """One persistent HTTPS connection to api.telegram.org (keep-alive).
 
-    Opening a fresh TLS connection per request (urllib) was the main lag on
-    the phone: every button press cost answerCallback + edit(s), each with a
-    full handshake. Keep-alive makes those calls ~10x cheaper. The polling
-    client is separate so its 30s long-poll never blocks action calls.
-    Returns: result | False (HTTP error, already logged) | None (no network).
+    Opening a fresh TLS connection per request was the main lag on the phone.
+    The polling client is separate so its 30s long-poll never blocks actions.
+    Returns: result | False (HTTP error, logged) | None (no network).
     """
 
     def __init__(self, timeout):
@@ -87,8 +93,6 @@ class _TelegramClient:
                     except Exception:
                         parsed = {}
                     if resp.status == 429:
-                        # Do NOT sleep here: callers hold the session lock.
-                        # The next tick/move redraws anyway.
                         wait = parsed.get("parameters", {}).get("retry_after", "?")
                         print("[api] %s -> 429 flood wait %ss (skipped)" % (method, wait))
                         return False
@@ -103,12 +107,11 @@ class _TelegramClient:
                     self._drop()
                     if attempt == 1:
                         print("[net] %s: %s" % (method, e))
-                    # else: stale keep-alive connection — reconnect and retry once
             return None
 
 
-_api_client = _TelegramClient(timeout=15)    # action calls: answers, edits, sends
-_poll_client = _TelegramClient(timeout=45)   # getUpdates long poll only
+_api_client = _TelegramClient(timeout=15)
+_poll_client = _TelegramClient(timeout=45)
 
 
 def api_call(method, payload=None, timeout=35):
@@ -156,19 +159,25 @@ def kb(rows):
     return {"inline_keyboard": rows}
 
 
-# ---------------------------------------------------------------- sessions
+# ---------------------------------------------------------------- players
 
 def make_player(user_id, name, idx):
     return {
         "id": user_id, "name": (name or "Игрок")[:20], "idx": idx,
         "emoji": PLAYER_EMOJI[idx], "letter": PLAYER_LETTER[idx],
-        # maze
-        "x": 1, "y": 1, "moves": 0,
+        # maze / 3D maze
+        "x": 1, "y": 1, "moves": 0, "dir": 1,
         # snail
         "pos": 0, "taps": 0, "last_tap": 0.0,
-        # tunnel
+        # tunnel / race
         "px": 0, "py": 0, "hearts": TUNNEL_HEARTS, "alive": True,
         "death_tick": None, "survived": 0,
+        # race
+        "rx": 0, "dist": 0,
+        # snake
+        "body": [], "sdir": (1, 0), "score": 0,
+        # reaction
+        "react": None, "early": False,
     }
 
 
@@ -194,9 +203,19 @@ def player_list_text(sess):
 GAME_TITLES = {
     "maze": ("🌀 Лабиринт-гонка", "Кто первый нажмёт кнопки и дойдёт до ★ — тот выиграл!"),
     "snail": ("🐌 Гонки улиток", "Жми «ШЛЁП!» как можно быстрее — улитка дойдёт первой."),
-    "tunnel": ("🕹 ASCII 3D тоннель", "Уклоняйся от блоков, летящих навстречу. У каждого 3 ❤️. Живучий выигрывает!"),
+    "react": ("🎯 Реакция", "Появится «ЖМИ!» — кто нажмёт быстрее всех, тот выиграл. Нажал раньше сигнала — фальстарт!"),
+    "snake": ("🐍 Змейка-арена", "Собирай ✦, расти и не врезайся в стены и чужие хвосты. Последний живой выигрывает!"),
+    "ttt": ("⭕ Крестики-нолики", "3×3, ходы по очереди. В группе играют первые двое, в личке соло — против бота."),
+    "tunnel": ("🕹 3D Тоннель", "Уклоняйся от блоков, летящих навстречу. У каждого 3 ❤️. Живучий выигрывает!"),
+    "race": ("🏎 3D Гонка", "Дорога уходит вдаль: меняй полосу ⬅➡ и уклоняйся от препятствий. 3 ❤️. Кто продержится дольше?"),
+    "maze3d": ("👁 3D Лабиринт", "Вид от первого лица: ⬆ вперёд, ⬇ назад, ⬅➡ повернуться. Кто первым найдёт выход?"),
 }
 
+GAME_ORDER = ["maze", "snail", "react", "snake", "ttt", "tunnel", "race", "maze3d"]
+THREE_D_GAMES = ("tunnel", "race", "maze3d")
+
+
+# ---------------------------------------------------------------- lobby
 
 def invite_url(sess):
     if sess.get("duel_code") and BOT_USERNAME:
@@ -205,7 +224,7 @@ def invite_url(sess):
 
 
 def lobby_keyboard(sess):
-    if sess.get("duel_code"):  # 1v1 in private chats: friend joins by link, no "join" button
+    if sess.get("duel_code"):  # 1v1 in private chats: friend joins by link
         rows = []
         url = invite_url(sess)
         if url and not sess.get("peer_chat"):
@@ -225,14 +244,35 @@ def render_lobby(sess):
         if sess.get("peer_chat"):
             extra = "\n\n👥 <b>Дуэль в личке:</b> друг подключился! 🎉\nЛюбой из вас жмёт «▶️ Старт» — игра пойдёт одновременно в обоих чатах."
         else:
-            extra = ("\n\n👥 <b>Дуэль в личке:</b> отправь другу ссылку кнопкой ниже "
-                     "(или перешли боту его username — ссылка открывается в его личке).\n"
+            extra = ("\n\n👥 <b>Дуэль в личке:</b> отправь другу ссылку кнопкой ниже.\n"
                      "Как друг зайдёт — любой жмёт «▶️ Старт».")
     else:
-        extra = "\n\nВ группе могут играть все! В личке — соло (против времени) или 👥 /duo с другом."
+        extra = "\n\nВ группе могут играть все! В личке — соло или 👥 /duo с другом."
     text = ("<b>%s</b>\n%s\n\n<b>Игроки:</b>\n%s%s" %
             (title, desc, player_list_text(sess), extra))
     return text, lobby_keyboard(sess)
+
+
+# ---------------------------------------------------------------- keyboards
+
+def arrows_kb(prefix, extra_rows=None):
+    rows = [
+        [btn("·", "noop"), btn("⬆️", prefix + ":up"), btn("·", "noop")],
+        [btn("⬅️", prefix + ":left"), btn("⬇️", prefix + ":down"), btn("➡️", prefix + ":right")],
+    ]
+    if extra_rows:
+        rows += extra_rows
+    rows.append([btn("❌ Отмена", "cancel")])
+    return kb(rows)
+
+
+def ttt_keyboard(sess):
+    board = sess.get("board") or ["·"] * 9
+    rows = []
+    for r in range(3):
+        rows.append([btn(board[r * 3 + c], "ttt:%d" % (r * 3 + c)) for c in range(3)])
+    rows.append([btn("❌ Отмена", "cancel")])
+    return kb(rows)
 
 
 def playing_keyboard(sess):
@@ -243,19 +283,32 @@ def playing_keyboard(sess):
             [btn("⬅️ Влево", "maze:left"), btn("⬇️ Вниз", "maze:down"), btn("➡️ Вправо", "maze:right")],
         ])
     if g == "snail":
-        return kb([[btn("👆 ШЛЁП!", "snail:tap")],
-                   [btn("❌ Отмена", "cancel")]])
-    return kb([  # tunnel
-        [btn("·", "noop"), btn("⬆️", "tun:up"), btn("·", "noop")],
-        [btn("⬅️", "tun:left"), btn("⬇️", "tun:down"), btn("➡️", "tun:right")],
-        [btn("❌ Отмена", "cancel")],
-    ])
+        return kb([[btn("👆 ШЛЁП!", "snail:tap")], [btn("❌ Отмена", "cancel")]])
+    if g == "tunnel":
+        return arrows_kb("tun")
+    if g == "race":
+        return kb([
+            [btn("⬅️ Полоса", "race:left"), btn("➡️ Полоса", "race:right")],
+            [btn("❌ Отмена", "cancel")],
+        ])
+    if g == "maze3d":
+        return kb([
+            [btn("·", "noop"), btn("⬆️ Вперёд", "m3d:fwd"), btn("·", "noop")],
+            [btn("⬇️ Назад", "m3d:back")],
+            [btn("⬅️ Поворот", "m3d:left"), btn("➡️ Поворот", "m3d:right")],
+            [btn("❌ Отмена", "cancel")],
+        ])
+    if g == "snake":
+        return arrows_kb("snake")
+    if g == "react":
+        return kb([[btn("⚡ ЖМИ!", "react:tap")], [btn("❌ Отмена", "cancel")]])
+    return ttt_keyboard(sess)
 
 
 # ---------------------------------------------------------------- MAZE
 
 def gen_maze(w=MAZE_W, h=MAZE_H):
-    """walls[y][x] = True if wall. Recursive-backtracker, odd size."""
+    """walls[y][x] = True if wall. Recursive-backtracker, odd sizes."""
     walls = [[True] * w for _ in range(h)]
     stack = [(1, 1)]
     walls[1][1] = False
@@ -310,15 +363,60 @@ def render_maze(sess):
     elapsed = time.time() - sess["start_time"] if sess["start_time"] else 0
     legend = "\n".join("%s %s = %s" % (p["letter"], p["emoji"], html.escape(p["name"]))
                        for p in sess["players"].values())
-    text = ("<b>🌀 Лабиринт</b>  ⏱ %.0f c\n<pre>%s</pre>\nДобеги до <b>★</b>!\n%s" %
+    return ("<b>🌀 Лабиринт</b>  ⏱ %.0f c\n<pre>%s</pre>\nДобеги до <b>★</b>!\n%s" %
             (elapsed, html.escape(board), legend))
-    return text
 
 
-def maze_ranking(sess):
-    ranked = sorted(sess["players"].values(),
-                    key=lambda p: (sess["dist"][p["y"]][p["x"]], p["moves"]))
-    return ranked
+# ---------------------------------------------------------------- 3D MAZE (first person)
+
+def m3d_view(sess, p):
+    walls, w, h = sess["walls"], sess["w"], sess["h"]
+    cols, rows = 25, 9
+    canvas = [[" "] * cols for _ in range(rows)]
+    cy = rows // 2
+    angle = p["dir"] * (math.pi / 2)
+    fov = math.pi / 2.2
+    shades = "█▓▒░"
+    for col in range(cols):
+        a = angle + (col - cols / 2) * fov / cols
+        dx, dy = math.cos(a), math.sin(a)
+        x, y = p["x"] + 0.5, p["y"] + 0.5
+        dist = 0.0
+        hit = False
+        while dist < 9.0:
+            x += dx * 0.1
+            y += dy * 0.1
+            dist += 0.1
+            ix, iy = int(x), int(y)
+            if ix < 0 or iy < 0 or ix >= w or iy >= h or walls[iy][ix]:
+                hit = True
+                break
+        if not hit:
+            continue
+        hgt = max(1, min(rows, int(5.5 / (dist + 0.4))))
+        shade = shades[0] if dist < 1.5 else shades[1] if dist < 3.5 else shades[2] if dist < 6 else shades[3]
+        top = cy - hgt // 2
+        for row in range(top, top + hgt):
+            if 0 <= row < rows:
+                canvas[row][col] = shade
+    return "\n".join("".join(r) for r in canvas)
+
+
+def render_maze3d(sess):
+    players = list(sess["players"].values())
+    viewer = sess["players"].get(sess.get("viewer")) or players[0]
+    view = m3d_view(sess, viewer)
+    elapsed = time.time() - sess["start_time"] if sess["start_time"] else 0
+    ranked = sorted(players, key=lambda p: sess["dist"][p["y"]][p["x"]])
+    rank_lines = []
+    for p in ranked:
+        d = sess["dist"][p["y"]][p["x"]]
+        rank_lines.append("%s %s %s — до выхода: %s" %
+                          (p["emoji"], html.escape(p["name"]), p["letter"],
+                           d if d < 10 ** 9 else "?"))
+    return ("<b>👁 3D Лабиринт</b>  ⏱ %.0f c\nВид от %s %s:\n<pre>%s</pre>\n%s" %
+            (elapsed, viewer["emoji"], html.escape(viewer["name"]),
+             html.escape(view), "\n".join(rank_lines)))
 
 
 # ---------------------------------------------------------------- SNAIL
@@ -348,7 +446,6 @@ def render_tunnel_canvas(sess):
         if 0 <= x < cols_n and 0 <= y < rows_n:
             canvas[y][x] = ch
 
-    # tunnel rings, far -> near
     for half_w, half_h in ((4, 2), (7, 3), (10, 5), (13, 6), (16, 8)):
         for x in range(cx - half_w, cx + half_w + 1):
             put(x, cy - half_h, "-")
@@ -361,10 +458,9 @@ def render_tunnel_canvas(sess):
         put(cx - half_w, cy + half_h, "+")
         put(cx + half_w, cy + half_h, "+")
 
-    # obstacles approaching (far first so near ones draw on top)
     for ob in sorted(sess["obstacles"], key=lambda o: -o[2]):
         ox, oy, z = ob
-        f = (10 - z) / 9.0                      # 0 far .. 1 near
+        f = (10 - z) / 9.0
         sx = cx + int(ox * (1 + f * 5))
         sy = cy + int(oy * (1 + f * 3))
         bw = 1 + int(f * 2)
@@ -373,16 +469,12 @@ def render_tunnel_canvas(sess):
             for xx in range(sx - bw // 2, sx - bw // 2 + bw):
                 put(xx, yy, "▓")
 
-    # players on the near plane
     for p in sess["players"].values():
-        sx = cx + p["px"] * 6
-        sy = cy + p["py"] * 3
-        put(sx, sy, p["letter"])
+        put(cx + p["px"] * 6, cy + p["py"] * 3, p["letter"])
     return "\n".join("".join(r).rstrip() for r in canvas)
 
 
 def advance_tunnel(sess):
-    """One tick: blocks fly closer, spawn, collisions. Returns True if game over."""
     sess["tick"] += 1
     for p in sess["players"].values():
         if p["alive"]:
@@ -415,9 +507,8 @@ def render_tunnel(sess):
     for p in sess["players"].values():
         hearts = "❤️" * max(0, p["hearts"]) if p["alive"] else "💥 выбыл"
         lines.append("%s %s %s — %s" % (p["emoji"], html.escape(p["name"]), p["letter"], hearts))
-    text = ("<b>🕹 ASCII 3D тоннель</b>  ⏱ %d c\n<pre>%s</pre>\n%s" %
+    return ("<b>🕹 3D Тоннель</b>  ⏱ %d c\n<pre>%s</pre>\n%s" %
             (elapsed, html.escape(board), "\n".join(lines)))
-    return text
 
 
 def tunnel_ranking(sess):
@@ -426,19 +517,349 @@ def tunnel_ranking(sess):
                   reverse=True)
 
 
+# ---------------------------------------------------------------- 3D RACE (pseudo-3D road)
+
+def render_race(sess):
+    rows_n, cols_n = 13, 31
+    cx = cols_n // 2
+    canvas = [[" "] * cols_n for _ in range(rows_n)]
+
+    def half_at(row):
+        f = row / (rows_n - 1)
+        return int(3 + f ** 1.7 * 13)
+
+    for row in range(rows_n):
+        half = half_at(row)
+        canvas[row][max(0, cx - half)] = "/"
+        canvas[row][min(cols_n - 1, cx + half)] = "\\"
+        if row % 2 == 0:
+            canvas[row][cx] = "·"
+
+    for lane, z in sorted(sess["obstacles"], key=lambda o: -o[1]):
+        row = rows_n - 1 - int(z / 10 * (rows_n - 2))
+        row = max(0, min(rows_n - 1, row))
+        half = half_at(row)
+        x = cx + int(lane * half * 0.5)
+        for xx in (x, x + 1):
+            if 0 <= xx < cols_n:
+                canvas[row][xx] = "▓"
+
+    for i, p in enumerate(sorted(sess["players"].values(), key=lambda p: p["idx"])):
+        if not p["alive"]:
+            continue
+        row = rows_n - 1 - (i % 5)
+        half = half_at(row)
+        x = cx + int(p["rx"] * half * 0.5)
+        canvas[row][max(0, min(cols_n - 1, x))] = p["letter"]
+
+    board = "\n".join("".join(r).rstrip() for r in canvas)
+    elapsed = int(time.time() - sess["start_time"]) if sess["start_time"] else 0
+    lines = []
+    for p in sess["players"].values():
+        hearts = "❤️" * max(0, p["hearts"]) if p["alive"] else "💥 выбыл"
+        lines.append("%s %s %s — %s" % (p["emoji"], html.escape(p["name"]), p["letter"], hearts))
+    return ("<b>🏎 3D Гонка</b>  ⏱ %d c\n<pre>%s</pre>\n%s" %
+            (elapsed, html.escape(board), "\n".join(lines)))
+
+
+def advance_race(sess):
+    sess["tick"] += 1
+    for p in sess["players"].values():
+        if p["alive"]:
+            p["dist"] += 1
+            p["survived"] += 1
+    survivors = []
+    for ob in sess["obstacles"]:
+        ob[1] -= 1
+        if ob[1] <= 0:
+            lane = ob[0]
+            for p in sess["players"].values():
+                if p["alive"] and p["rx"] == lane:
+                    p["hearts"] -= 1
+                    if p["hearts"] <= 0:
+                        p["alive"] = False
+                        p["death_tick"] = sess["tick"]
+        else:
+            survivors.append(ob)
+    sess["obstacles"] = survivors
+    if random.random() < 0.5 and len(sess["obstacles"]) < 5:
+        sess["obstacles"].append([random.choice([-1, 0, 1]), 10])
+    alive_left = sum(1 for p in sess["players"].values() if p["alive"])
+    elapsed = time.time() - sess["start_time"] if sess["start_time"] else 0
+    return alive_left == 0 or elapsed > RACE_TIME
+
+
+# ---------------------------------------------------------------- SNAKE ARENA
+
+def spawn_food(sess):
+    occupied = set()
+    for p in sess["players"].values():
+        occupied.update(p["body"])
+    free = [(x, y) for y in range(1, SNAKE_H - 1) for x in range(1, SNAKE_W - 1)
+            if (x, y) not in occupied]
+    return random.choice(free) if free else None
+
+
+def advance_snake(sess):
+    sess["tick"] += 1
+    occupied = set()
+    for p in sess["players"].values():
+        if p["alive"]:
+            occupied.update(p["body"])
+    targets = {}
+    for p in sess["players"].values():
+        if not p["alive"]:
+            continue
+        dx, dy = p["sdir"]
+        hx, hy = p["body"][0]
+        nx, ny = hx + dx, hy + dy
+        if not (1 <= nx < SNAKE_W - 1 and 1 <= ny < SNAKE_H - 1) or (nx, ny) in occupied:
+            p["alive"] = False
+            p["death_tick"] = sess["tick"]
+            continue
+        targets[p["id"]] = (nx, ny)
+    clash = {}
+    for tid, cell in targets.items():
+        clash.setdefault(cell, []).append(tid)
+    for cell, ids in clash.items():
+        if len(ids) > 1:  # head-on: everyone in the pile dies
+            for tid in ids:
+                p = sess["players"][tid]
+                p["alive"] = False
+                p["death_tick"] = sess["tick"]
+            for tid in ids:
+                targets.pop(tid, None)
+    ate = False
+    for p in sess["players"].values():
+        if p["id"] not in targets:
+            continue
+        nx, ny = targets[p["id"]]
+        grows = sess["food"] == (nx, ny)
+        p["body"].insert(0, (nx, ny))
+        if grows:
+            p["score"] += 1
+            ate = True
+        else:
+            p["body"].pop()
+        p["survived"] += 1
+    if ate:
+        sess["food"] = spawn_food(sess)
+    alive_left = sum(1 for p in sess["players"].values() if p["alive"])
+    elapsed = time.time() - sess["start_time"] if sess["start_time"] else 0
+    return alive_left == 0 or elapsed > SNAKE_TIME
+
+
+def render_snake(sess):
+    w, h = SNAKE_W, SNAKE_H
+    canvas = [[" "] * w for _ in range(h)]
+    for x in range(w):
+        canvas[0][x] = "█"
+        canvas[h - 1][x] = "█"
+    for y in range(h):
+        canvas[y][0] = "█"
+        canvas[y][w - 1] = "█"
+    if sess.get("food"):
+        fx, fy = sess["food"]
+        canvas[fy][fx] = "✦"
+    for p in sess["players"].values():
+        for i, (x, y) in enumerate(p["body"]):
+            if 0 <= y < h and 0 <= x < w:
+                if not p["alive"]:
+                    canvas[y][x] = "x"
+                else:
+                    canvas[y][x] = p["letter"] if i == 0 else p["letter"].lower()
+    board = "\n".join("".join(r) for r in canvas)
+    elapsed = int(time.time() - sess["start_time"]) if sess["start_time"] else 0
+    lines = []
+    for p in sess["players"].values():
+        status = ("очки: %d" % p["score"]) if p["alive"] else "💀 выбыл (%d)" % p["score"]
+        lines.append("%s %s %s — %s" % (p["emoji"], html.escape(p["name"]), p["letter"], status))
+    return ("<b>🐍 Змейка-арена</b>  ⏱ %d c\n<pre>%s</pre>\n%s" %
+            (elapsed, html.escape(board), "\n".join(lines)))
+
+
+def snake_ranking(sess):
+    return sorted(sess["players"].values(),
+                  key=lambda p: (p["alive"], p["score"], p["survived"]), reverse=True)
+
+
+# ---------------------------------------------------------------- REACTION
+
+def render_react(sess):
+    if sess.get("react_ready"):
+        head = "⚡ <b>ЖМИ!!!</b>"
+    else:
+        head = "⏳ Приготовься..."
+    lines = [head, ""]
+    for p in sess["players"].values():
+        if p["early"]:
+            status = "❌ фальстарт"
+        elif p["react"] is None:
+            status = "⏳ ждёт"
+        else:
+            status = "⏱ %.2f с" % p["react"]
+        lines.append("%s %s — %s" % (p["emoji"], html.escape(p["name"]), status))
+    return "\n".join(lines)
+
+
+def react_ranking(sess):
+    def key(p):
+        valid = p["react"] is not None and p["react"] > 0
+        return (not valid, p["react"] if valid else 10 ** 9)
+    return sorted(sess["players"].values(), key=key)
+
+
+def react_loop(chat_id):
+    time.sleep(random.uniform(1.5, 4.0))
+    with lock:
+        sess = sessions.get(chat_id)
+        if not sess or sess["game"] != "react" or sess["stage"] != "playing":
+            return
+        sess["react_ready"] = True
+        sess["react_signal_ts"] = time.time()
+        update_message(sess, force=True)
+    time.sleep(REACT_TIMEOUT)
+    with lock:
+        sess = sessions.get(chat_id)
+        if sess and sess["game"] == "react" and sess["stage"] == "playing":
+            finish_game(sess)
+
+
+# ---------------------------------------------------------------- TIC-TAC-TOE
+
+TTT_LINES = [(0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6),
+             (1, 4, 7), (2, 5, 8), (0, 4, 8), (2, 4, 6)]
+
+
+def ttt_winner(board):
+    for a, b, c in TTT_LINES:
+        if board[a] != "·" and board[a] == board[b] == board[c]:
+            return board[a]
+    if "·" not in board:
+        return "draw"
+    return None
+
+
+def render_ttt(sess):
+    board = sess.get("board") or ["·"] * 9
+    marks = sess.get("ttt_marks") or {}
+    names = {p["id"]: "%s %s" % (p["emoji"], html.escape(p["name"])) for p in sess["players"].values()}
+    names[-1] = "🤖 Бот"
+    rows = ["%s %s %s" % (board[0], board[1], board[2]),
+            "%s %s %s" % (board[3], board[4], board[5]),
+            "%s %s %s" % (board[6], board[7], board[8])]
+    if sess["stage"] == "finished":
+        head = sess.get("ttt_result") or "🏁 Финиш!"
+    else:
+        turn = sess.get("ttt_turn")
+        who = names.get(turn, "?")
+        mark = marks.get(turn, "?")
+        head = "Ход: %s (%s)" % (who, mark)
+    legend = "  ".join("%s = %s" % (m, names.get(uid, "?")) for uid, m in marks.items())
+    return ("<b>⭕ Крестики-нолики</b>\n%s\n<pre>%s</pre>\n%s" %
+            (head, html.escape("\n".join(rows)), legend))
+
+
+def ttt_flip(sess):
+    a, b = sess["ttt_order"]
+    sess["ttt_turn"] = b if sess["ttt_turn"] == a else a
+
+
+def ttt_place(sess, idx, mark):
+    sess["board"][idx] = mark
+    ttt_flip(sess)
+
+
+def ttt_check(sess):
+    res = ttt_winner(sess["board"])
+    if res is None:
+        return False
+    sess["stage"] = "finished"
+    if res == "draw":
+        sess["ttt_result"] = "🤝 Ничья!"
+        sess["winner"] = None
+    else:
+        owner = None
+        for uid, m in sess["ttt_marks"].items():
+            if m == res:
+                owner = uid
+        if owner == -1:
+            sess["ttt_result"] = "🤖 Бот победил!"
+            sess["winner"] = None
+        else:
+            sess["winner"] = sess["players"].get(owner)
+            sess["ttt_result"] = "🏆 Победил %s %s!" % (sess["winner"]["emoji"],
+                                                        html.escape(sess["winner"]["name"]))
+    update_message(sess, force=True)
+    return True
+
+
+def ttt_bot_move(sess):
+    board = sess["board"]
+    mark = sess["ttt_marks"][-1]
+    other = "X" if mark == "O" else "O"
+    free = [i for i, c in enumerate(board) if c == "·"]
+    if not free:
+        return
+    choice = None
+    for m in (mark, other):  # win first, then block
+        for i in free:
+            b = board[:]
+            b[i] = m
+            if ttt_winner(b) == m:
+                choice = i
+                break
+        if choice is not None:
+            break
+    if choice is None and 4 in free:
+        choice = 4
+    if choice is None:
+        corners = [i for i in (0, 2, 6, 8) if i in free]
+        choice = random.choice(corners) if corners else random.choice(free)
+    ttt_place(sess, choice, mark)
+    if not ttt_check(sess):
+        update_message(sess, force=True)
+
+
 # ---------------------------------------------------------------- render dispatch
 
+RANKING = {
+    "maze": lambda s: sorted(s["players"].values(), key=lambda p: (s["dist"][p["y"]][p["x"]], p["moves"])),
+    "maze3d": lambda s: sorted(s["players"].values(), key=lambda p: (s["dist"][p["y"]][p["x"]], p["moves"])),
+    "snail": lambda s: sorted(s["players"].values(), key=lambda p: (-p["pos"], -p["taps"])),
+    "tunnel": tunnel_ranking,
+    "race": lambda s: sorted(s["players"].values(),
+                             key=lambda p: (p["alive"], p["death_tick"] or 10 ** 9, p["dist"]), reverse=True),
+    "snake": snake_ranking,
+    "react": react_ranking,
+    "ttt": lambda s: list(s["players"].values()),
+}
+
+
 def render_playing(sess):
-    if sess["game"] == "maze":
+    g = sess["game"]
+    if g == "maze":
         return render_maze(sess), playing_keyboard(sess)
-    if sess["game"] == "snail":
+    if g == "snail":
         return render_snail(sess), playing_keyboard(sess)
-    return render_tunnel(sess), playing_keyboard(sess)
+    if g == "tunnel":
+        return render_tunnel(sess), playing_keyboard(sess)
+    if g == "race":
+        return render_race(sess), playing_keyboard(sess)
+    if g == "maze3d":
+        return render_maze3d(sess), playing_keyboard(sess)
+    if g == "snake":
+        return render_snake(sess), playing_keyboard(sess)
+    if g == "react":
+        return render_react(sess), playing_keyboard(sess)
+    return render_ttt(sess), playing_keyboard(sess)
 
 
 def render_finished(sess, winner):
     text, _ = render_playing(sess)
-    if winner:
+    if sess["game"] == "ttt" and sess.get("ttt_result"):
+        head = sess["ttt_result"]
+    elif winner:
         head = "🏆 <b>Победил %s %s!</b>" % (winner["emoji"], html.escape(winner["name"]))
     else:
         head = "🏁 <b>Финиш!</b>"
@@ -458,19 +879,16 @@ def session_targets(sess):
 
 
 def update_message(sess, force=False):
-    """Edit the game message(s) if text changed (Telegram rate-limits edits).
+    """Edit the game message(s) if the text changed (Telegram rate-limits edits).
 
-    For a duel the same board is edited in BOTH private chats, so each
-    player sees every move of the opponent."""
+    For a duel the same board is edited in BOTH private chats."""
     if sess["stage"] == "finished":
         text, k = render_finished(sess, sess.get("winner"))
     elif sess["stage"] == "playing":
         text, k = render_playing(sess)
     else:
         text, k = render_lobby(sess)
-    # Tunnel ticks faster than Telegram allows edits (~1/sec per chat):
-    # redraw at most once per 0.9s, intermediate ticks are skipped.
-    if sess["game"] == "tunnel" and sess["stage"] == "playing" and not force:
+    if sess["game"] in TICK_GAMES and sess["stage"] == "playing" and not force:
         if time.monotonic() - sess.get("_last_edit_ts", 0.0) < 0.9:
             return
     last = sess.setdefault("last_texts", {})
@@ -478,15 +896,13 @@ def update_message(sess, force=False):
         if not msg_id:
             continue
         if force or text != last.get(chat_id):
-            res = edit_message(chat_id, msg_id, text, k)
+            edit_message(chat_id, msg_id, text, k)
             sess["_last_edit_ts"] = time.monotonic()
-            if res is not None:  # False = HTTP error (already logged), counts as attempted
-                last[chat_id] = text
+            last[chat_id] = text
     sess["last_text"] = text
 
 
 def close_session(sess):
-    """Remove a session from every chat it lives in + kill its invite code."""
     for chat_id, _ in session_targets(sess):
         sessions.pop(chat_id, None)
     if sess.get("peer_chat"):
@@ -495,21 +911,40 @@ def close_session(sess):
         pending_duels.pop(sess["duel_code"], None)
 
 
-# ---------------------------------------------------------------- tunnel loop
+def finish_game(sess):
+    if sess["stage"] == "finished":
+        return
+    sess["stage"] = "finished"
+    if sess.get("winner") is None:
+        ranked = RANKING[sess["game"]](sess)
+        sess["winner"] = ranked[0] if ranked else None
+    update_message(sess, force=True)
 
-def tunnel_loop(chat_id):
+
+# ---------------------------------------------------------------- tick loop (tunnel / race / snake)
+
+ADVANCE = {"tunnel": advance_tunnel, "race": advance_race, "snake": advance_snake}
+TIME_LIMIT = {"tunnel": TUNNEL_TIME, "race": RACE_TIME, "snake": SNAKE_TIME}
+
+
+def tick_interval(game, elapsed):
+    if game == "tunnel":
+        return max(0.32, 0.6 - elapsed * 0.004)
+    if game == "race":
+        return max(0.35, 0.7 - elapsed * 0.004)
+    return 0.5
+
+
+def tick_loop(chat_id):
     while True:
         with lock:
             sess = sessions.get(chat_id)
-            if not sess or sess["game"] != "tunnel" or sess["stage"] != "playing":
+            if not sess or sess["stage"] != "playing" or sess["game"] not in TICK_GAMES:
                 return
-            elapsed = time.time() - sess["start_time"]
-            interval = max(0.32, 0.6 - elapsed * 0.004)   # speeds up over time
-            if advance_tunnel(sess):
-                sess["stage"] = "finished"
-                ranking = tunnel_ranking(sess)
-                sess["winner"] = ranking[0] if ranking else None
-                update_message(sess, force=True)
+            elapsed = time.time() - sess["start_time"] if sess["start_time"] else 0
+            interval = tick_interval(sess["game"], elapsed)
+            if ADVANCE[sess["game"]](sess):
+                finish_game(sess)
                 return
             update_message(sess)
         time.sleep(interval)
@@ -521,22 +956,72 @@ def make_session(chat_id, game, user_id, name):
     sess = {
         "game": game, "stage": "lobby", "chat_id": chat_id, "msg_id": None,
         "creator_id": user_id, "players": {}, "start_time": None,
-        "winner": None, "last_text": "", "last_texts": {}, "tick": 0, "obstacles": [],
-        # duel (1v1 across two private chats) fields; None for group/solo games
+        "winner": None, "last_text": "", "last_texts": {}, "tick": 0,
+        "obstacles": [], "food": None, "board": None, "ttt_turn": None,
+        "ttt_marks": {}, "ttt_order": [], "ttt_solo_bot": False,
+        "ttt_result": None, "react_ready": False, "react_signal_ts": 0.0,
+        "viewer": None,
+        # duel fields
         "duel_code": None, "peer_chat": None, "peer_msg_id": None, "peer_id": None,
         "created_ts": time.time(),
     }
-    if game == "maze":
-        sess["walls"] = gen_maze()
-        sess["w"], sess["h"] = MAZE_W, MAZE_H
-        sess["fx"], sess["fy"] = MAZE_W - 2, MAZE_H - 2
-        sess["dist"] = maze_distances(sess["walls"], MAZE_W, MAZE_H, sess["fx"], sess["fy"])
     add_player(sess, user_id, name)
     return sess
 
 
+def prepare_game(sess):
+    """Per-game setup when a match starts (also re-run on rematch)."""
+    g = sess["game"]
+    sess["tick"] = 0
+    sess["obstacles"] = []
+    sess["winner"] = None
+    sess["viewer"] = None
+    sess["react_ready"] = False
+    sess["react_signal_ts"] = 0.0
+    sess["ttt_result"] = None
+    for p in sess["players"].values():
+        p["x"], p["y"], p["moves"], p["dir"] = 1, 1, 0, 0
+        p["pos"], p["taps"], p["last_tap"] = 0, 0, 0.0
+        p["px"], p["py"] = 0, 0
+        p["hearts"], p["alive"], p["death_tick"], p["survived"] = TUNNEL_HEARTS, True, None, 0
+        p["rx"], p["dist"] = 0, 0
+        p["body"], p["sdir"], p["score"] = [], (1, 0), 0
+        p["react"], p["early"] = None, False
+    if g in ("maze", "maze3d"):
+        w, h = (MAZE_W, MAZE_H) if g == "maze" else (M3D_W, M3D_H)
+        sess["walls"] = gen_maze(w, h)
+        sess["w"], sess["h"] = w, h
+        sess["fx"], sess["fy"] = w - 2, h - 2
+        sess["dist"] = maze_distances(sess["walls"], w, h, sess["fx"], sess["fy"])
+    elif g == "snake":
+        occupied = set()
+        for p in sess["players"].values():
+            while True:
+                x = random.randrange(2, SNAKE_W - 2)
+                y = random.randrange(2, SNAKE_H - 2)
+                if (x, y) not in occupied:
+                    break
+            occupied.add((x, y))
+            dx, dy = p["sdir"] = random.choice([(1, 0), (-1, 0), (0, 1), (0, -1)])
+            p["body"] = [(x, y), (x - dx, y - dy), (x - 2 * dx, y - 2 * dy)]
+        sess["food"] = spawn_food(sess)
+    elif g == "ttt":
+        sess["board"] = ["·"] * 9
+        players = list(sess["players"].values())
+        if len(players) == 1 and sess["chat_id"] > 0:  # private chat: vs bot
+            sess["ttt_solo_bot"] = True
+            sess["ttt_marks"] = {players[0]["id"]: "X", -1: "O"}
+            sess["ttt_order"] = [players[0]["id"], -1]
+        else:
+            sess["ttt_solo_bot"] = False
+            two = players[:2]
+            sess["ttt_marks"] = {two[0]["id"]: "X", two[1]["id"]: "O"}
+            sess["ttt_order"] = [two[0]["id"], two[1]["id"]]
+        sess["ttt_turn"] = sess["ttt_order"][0]
+
+
 def create_session(chat_id, game, user_id, name):
-    """Returns (sess, error_text). Caller must hold lock or accept small race."""
+    """Returns (sess, error_text)."""
     old = sessions.get(chat_id)
     if old and old["stage"] in ("lobby", "playing"):
         return old, "⚠️ В этом чате уже идёт игра. Закончи её или нажми «Отмена»."
@@ -604,11 +1089,11 @@ def accept_duel(code, chat_id, user_id, name):
         sess["peer_id"] = user_id
         sessions[chat_id] = sess
         text, k = render_lobby(sess)
-        res = send_message(chat_id, text, k)  # friend's own lobby message
+        res = send_message(chat_id, text, k)
         if res and res.get("message_id"):
             sess["peer_msg_id"] = res["message_id"]
             sess["last_texts"][chat_id] = text
-        if sess.get("msg_id"):  # refresh creator's lobby: friend is in!
+        if sess.get("msg_id"):
             edit_message(sess["chat_id"], sess["msg_id"], text, k)
             sess["last_texts"][sess["chat_id"]] = text
         sess["last_text"] = text
@@ -624,57 +1109,76 @@ def reset_for_rematch(sess):
     sess["winner"] = None
     sess["tick"] = 0
     sess["obstacles"] = []
-    if sess["game"] == "maze":
-        sess["walls"] = gen_maze()
-        sess["dist"] = maze_distances(sess["walls"], sess["w"], sess["h"], sess["fx"], sess["fy"])
 
 
 def start_game(sess):
+    prepare_game(sess)
     sess["stage"] = "playing"
     sess["start_time"] = time.time()
     update_message(sess, force=True)
-    if sess["game"] == "tunnel":
-        threading.Thread(target=tunnel_loop, args=(sess["chat_id"],), daemon=True).start()
+    if sess["game"] in TICK_GAMES:
+        threading.Thread(target=tick_loop, args=(sess["chat_id"],), daemon=True).start()
+    elif sess["game"] == "react":
+        threading.Thread(target=react_loop, args=(sess["chat_id"],), daemon=True).start()
 
 
 # ---------------------------------------------------------------- commands
 
 HELP_TEXT = (
     "<b>🎮 Мини-игры</b>\n\n"
-    "🌀 <b>/maze</b> — лабиринт-гонка: жми стрелки, кто первый до ★\n"
-    "🐌 <b>/snail</b> — гонки улиток: жми «ШЛЁП!» быстрее всех\n"
-    "🕹 <b>/ascii3d</b> — 3D-тоннель из символов: уклоняйся от блоков\n\n"
+    "🌀 <b>/maze</b> — лабиринт-гонка\n"
+    "🐌 <b>/snail</b> — гонки улиток\n"
+    "🎯 <b>/react</b> — реакция\n"
+    "🐍 <b>/snake</b> — змейка-арена\n"
+    "⭕ <b>/ttt</b> — крестики-нолики\n"
+    "🕹 <b>/ascii3d</b> — 3D Тоннель\n"
+    "🏎 <b>/race</b> — 3D Гонка\n"
+    "👁 <b>/maze3d</b> — 3D Лабиринт\n\n"
     "<b>Как играть в группе:</b>\n"
     "1) Добавь бота в группу и сделай его <b>админом</b> (или открой ему все сообщения в @BotFather → /setprivacy → Disable)\n"
     "2) Напиши /games, выбери игру\n"
     "3) Все жмут «✅ Я играю», потом кто-то жмёт «▶️ Старт»\n"
-    "В личке те же игры работают соло — на время / на выживание.\n\n"
+    "В личке те же игры работают соло.\n\n"
     "<b>👥 Игра с другом в личке (1 на 1):</b>\n"
     "/duo — создать дуэль и получить ссылку-приглашение\n"
     "Отправь ссылку другу → он нажмёт → вы оба в игре, каждый жмёт кнопки в своём чате"
 )
 
-MENU_TEXT = "🎮 <b>Выбери игру:</b>\n🌀 Лабиринт • 🐌 Улитки • 🕹 ASCII 3D тоннель"
+MENU_TEXT = "🎮 <b>Выбери игру:</b>\nЕсть и 2D, и 3D!"
 
 
 def menu_keyboard():
     return kb([
-        [btn("🌀 Лабиринт-гонка", "game:maze")],
-        [btn("🐌 Гонки улиток", "game:snail")],
-        [btn("🕹 ASCII 3D тоннель", "game:tunnel")],
+        [btn("🌀 Лабиринт", "game:maze"), btn("🐌 Улитки", "game:snail")],
+        [btn("🎯 Реакция", "game:react"), btn("🐍 Змейка", "game:snake")],
+        [btn("⭕ Крестики-нолики", "game:ttt")],
+        [btn("── 3D игры ──", "noop")],
+        [btn("🕹 3D Тоннель", "game:tunnel"), btn("🏎 3D Гонка", "game:race")],
+        [btn("👁 3D Лабиринт", "game:maze3d")],
         [btn("👥 Дуэль с другом в личке (1 на 1)", "duelmenu")],
     ])
 
 
-DUEL_TEXT = "👥 <b>Дуэль с другом в личке:</b>\nВыбери игру — бот даст ссылку. Отправь её другу: он нажмёт, зайдёт в бот, и игра начнётся одновременно в обоих чатах. Кнопки каждый жмёт у себя!"
+DUEL_TEXT = ("👥 <b>Дуэль с другом в личке:</b>\nВыбери игру — бот даст ссылку. "
+             "Отправь её другу: он нажмёт, зайдёт в бот, и игра начнётся одновременно в обоих чатах. "
+             "Кнопки каждый жмёт у себя!")
 
 
 def duel_menu_keyboard():
     return kb([
-        [btn("🌀 Лабиринт 1 на 1", "duelgame:maze")],
-        [btn("🐌 Улитки 1 на 1", "duelgame:snail")],
-        [btn("🕹 ASCII 3D тоннель 1 на 1", "duelgame:tunnel")],
+        [btn("🌀 Лабиринт 1 на 1", "duelgame:maze"), btn("🐌 Улитки 1 на 1", "duelgame:snail")],
+        [btn("🎯 Реакция 1 на 1", "duelgame:react"), btn("🐍 Змейка 1 на 1", "duelgame:snake")],
+        [btn("⭕ Крестики-нолики 1 на 1", "duelgame:ttt")],
+        [btn("🕹 3D Тоннель 1 на 1", "duelgame:tunnel"), btn("🏎 3D Гонка 1 на 1", "duelgame:race")],
+        [btn("👁 3D Лабиринт 1 на 1", "duelgame:maze3d")],
     ])
+
+
+CMD_TO_GAME = {
+    "maze": "maze", "snail": "snail", "react": "react", "snake": "snake",
+    "ttt": "ttt", "ascii3d": "tunnel", "tunnel": "tunnel", "race": "race",
+    "maze3d": "maze3d",
+}
 
 
 def handle_message(msg):
@@ -699,13 +1203,13 @@ def handle_message(msg):
         send_message(chat_id, MENU_TEXT, menu_keyboard())
     elif cmd in ("duo", "duel"):
         if not is_private:
-            send_message(chat_id, "👥 Дуэль с другом — только в личке с ботом: открой @{0} и напиши /duo".format(BOT_USERNAME or "бот"))
+            send_message(chat_id, "👥 Дуэль с другом — только в личке с ботом: открой его и напиши /duo")
         else:
             send_message(chat_id, DUEL_TEXT, duel_menu_keyboard())
     elif cmd.startswith(("duo_", "duel_")):
         suffix = cmd.split("_", 1)[1]
-        game = "tunnel" if suffix in ("ascii3d", "tunnel") else suffix
-        if game not in GAME_TITLES:
+        game = CMD_TO_GAME.get(suffix)
+        if not game:
             return
         if not is_private:
             send_message(chat_id, "👥 Дуэль с другом — только в личке с ботом. Открой его и напиши /duo")
@@ -714,10 +1218,9 @@ def handle_message(msg):
             _, err = create_duel(chat_id, game, uid, name)
         if err:
             send_message(chat_id, err)
-    elif cmd in ("maze", "snail", "ascii3d", "tunnel"):
-        game = "tunnel" if cmd in ("ascii3d", "tunnel") else cmd
+    elif cmd in CMD_TO_GAME:
         with lock:
-            _, err = create_session(chat_id, game, uid, name)
+            _, err = create_session(chat_id, CMD_TO_GAME[cmd], uid, name)
         if err:
             send_message(chat_id, err)
     elif cmd == "stop":
@@ -734,7 +1237,6 @@ def handle_message(msg):
             peer = sess.get("peer_chat")
             if peer and peer != chat_id:
                 send_message(peer, "⚠️ Противник отменил дуэль. /duo — создать свою!")
-    # unknown commands ignored
 
 
 # ---------------------------------------------------------------- callbacks
@@ -842,6 +1344,9 @@ def handle_callback(cq):
             if sess.get("duel_code") and len(sess["players"]) < 2:
                 answer_callback(cb_id, "👥 Ждём друга! Отправь ему ссылку-приглашение выше.", alert=True)
                 return
+            if sess["game"] == "ttt" and len(sess["players"]) < 2 and sess["chat_id"] < 0:
+                answer_callback(cb_id, "⭕ В группе нужно 2 игрока (в личке можно против бота)", alert=True)
+                return
             answer_callback(cb_id, "Старт! 🏁")
             start_game(sess)
             return
@@ -865,18 +1370,17 @@ def handle_callback(cq):
             p["x"], p["y"] = nx, ny
             p["moves"] += 1
             if nx == sess["fx"] and ny == sess["fy"]:
-                sess["stage"] = "finished"
                 sess["winner"] = p
-                secs = time.time() - sess["start_time"]
-                update_message(sess, force=True)
-                answer_callback(cb_id, "🏆 %s дошёл за %.0f с!" % (p["name"], secs))
+                finish_game(sess)
+                answer_callback(cb_id, "🏆 %s дошёл за %.0f с!" %
+                                (p["name"], time.time() - sess["start_time"]))
             else:
                 answer_callback(cb_id)
                 update_message(sess)
 
         elif sess["game"] == "snail" and data == "snail:tap":
             now = time.monotonic()
-            if now - p["last_tap"] < 0.07:   # anti-flood
+            if now - p["last_tap"] < 0.07:
                 answer_callback(cb_id)
                 return
             p["last_tap"] = now
@@ -884,9 +1388,8 @@ def handle_callback(cq):
             p["taps"] += 1
             answer_callback(cb_id)
             if p["pos"] >= SNAIL_TRACK:
-                sess["stage"] = "finished"
                 sess["winner"] = p
-                update_message(sess, force=True)
+                finish_game(sess)
             else:
                 update_message(sess)
 
@@ -905,6 +1408,93 @@ def handle_callback(cq):
                 p["py"] = min(1, p["py"] + 1)
             answer_callback(cb_id)
             update_message(sess)
+
+        elif sess["game"] == "race" and data.startswith("race:"):
+            d = data.split(":", 1)[1]
+            if not p["alive"]:
+                answer_callback(cb_id, "💥 Ты выбыл! Смотри, кто доживёт.", alert=True)
+                return
+            if d == "left":
+                p["rx"] = max(-1, p["rx"] - 1)
+            elif d == "right":
+                p["rx"] = min(1, p["rx"] + 1)
+            answer_callback(cb_id)
+            update_message(sess)
+
+        elif sess["game"] == "maze3d" and data.startswith("m3d:"):
+            d = data.split(":", 1)[1]
+            if d == "left":
+                p["dir"] = (p["dir"] - 1) % 4
+            elif d == "right":
+                p["dir"] = (p["dir"] + 1) % 4
+            else:
+                dx, dy = DIRS[p["dir"]]
+                if d == "back":
+                    dx, dy = -dx, -dy
+                nx, ny = p["x"] + dx, p["y"] + dy
+                if not (0 <= nx < sess["w"] and 0 <= ny < sess["h"]) or sess["walls"][ny][nx]:
+                    answer_callback(cb_id, "🧱 Стена!")
+                    return
+                p["x"], p["y"] = nx, ny
+                p["moves"] += 1
+            sess["viewer"] = uid
+            if p["x"] == sess["fx"] and p["y"] == sess["fy"]:
+                sess["winner"] = p
+                finish_game(sess)
+                answer_callback(cb_id, "🏆 %s нашёл выход!" % p["name"])
+            else:
+                answer_callback(cb_id)
+                update_message(sess)
+
+        elif sess["game"] == "snake" and data.startswith("snake:"):
+            if not p["alive"]:
+                answer_callback(cb_id, "💀 Ты выбыл", alert=True)
+                return
+            d = data.split(":", 1)[1]
+            nd = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}.get(d)
+            if nd is None:
+                answer_callback(cb_id)
+                return
+            if (nd[0], nd[1]) == (-p["sdir"][0], -p["sdir"][1]):
+                answer_callback(cb_id, "Назад нельзя!")
+                return
+            p["sdir"] = nd
+            answer_callback(cb_id)
+
+        elif sess["game"] == "react" and data == "react:tap":
+            if p["react"] is not None:
+                answer_callback(cb_id, "Ты уже нажал")
+                return
+            if not sess.get("react_ready"):
+                p["early"] = True
+                p["react"] = -1
+                answer_callback(cb_id, "❌ Рано! Фальстарт", alert=True)
+            else:
+                p["react"] = time.time() - sess["react_signal_ts"]
+                answer_callback(cb_id, "⏱ %.2f с" % p["react"])
+            if all(pl["react"] is not None for pl in sess["players"].values()):
+                finish_game(sess)
+            else:
+                update_message(sess)
+
+        elif sess["game"] == "ttt" and data.startswith("ttt:"):
+            idx = int(data.split(":", 1)[1])
+            if uid not in sess["ttt_marks"]:
+                answer_callback(cb_id, "Ты зритель: играют двое 👀", alert=True)
+                return
+            if uid != sess.get("ttt_turn"):
+                answer_callback(cb_id, "Сейчас не твой ход", alert=True)
+                return
+            if sess["board"][idx] != "·":
+                answer_callback(cb_id, "Клетка занята")
+                return
+            ttt_place(sess, idx, sess["ttt_marks"][uid])
+            answer_callback(cb_id)
+            if not ttt_check(sess):
+                if sess.get("ttt_solo_bot") and sess["ttt_turn"] == -1:
+                    ttt_bot_move(sess)
+                else:
+                    update_message(sess, force=True)
 
 
 # ---------------------------------------------------------------- health server (free hosts)
@@ -953,7 +1543,7 @@ def main():
                            {"offset": offset, "timeout": 30,
                             "allowed_updates": ["message", "callback_query"]},
                            timeout=40)
-            if res is None or res is False:  # network/API down: back off, don't hammer
+            if res is None or res is False:  # network/API down: back off
                 time.sleep(2)
             for upd in res or []:
                 offset = upd["update_id"] + 1

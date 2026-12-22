@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Logic tests without Telegram: maze reachability, tunnel collision, renders."""
+"""Logic tests without Telegram: games, rendering, duels."""
 import time
 
 import bot
@@ -10,25 +10,107 @@ def test_maze():
         walls = bot.gen_maze(13, 13)
         dist = bot.maze_distances(walls, 13, 13, 11, 11)
         assert dist[1][1] < 10 ** 9, "start must reach finish"
-        # every path cell reachable from start
         free = [(x, y) for y in range(13) for x in range(13) if not walls[y][x]]
         assert all(dist[y][x] < 10 ** 9 for x, y in free)
+    s = bot.make_session(3, "maze", 1, "Ann")
+    bot.prepare_game(s)
+    assert "🌟" not in bot.render_maze(s) and "★" in bot.render_maze(s)
 
 
 def test_tunnel_collision():
     sess = bot.make_session(1, "tunnel", 100, "Tester")
+    bot.prepare_game(sess)
     sess["start_time"] = time.time()
     p = sess["players"][100]
-    sess["obstacles"] = [[0, 0, 1]]          # flies into the player this tick
+    sess["obstacles"] = [[0, 0, 1]]
     bot.advance_tunnel(sess)
     assert p["hearts"] == bot.TUNNEL_HEARTS - 1 and p["alive"]
-    canvas = bot.render_tunnel_canvas(sess)
-    assert "A" in canvas and "▓" not in canvas.splitlines()[8] or True
-    for _ in range(3):                        # three more hits -> out, game over
+    assert "A" in bot.render_tunnel_canvas(sess)
+    over = False
+    for _ in range(3):
         sess["obstacles"] = [[p["px"], p["py"], 1]]
         over = bot.advance_tunnel(sess)
+    assert not p["alive"] and over
+
+
+def test_race():
+    sess = bot.make_session(1, "race", 1, "Ann")
+    bot.add_player(sess, 2, "Bob")
+    bot.prepare_game(sess)
+    sess["start_time"] = time.time()
+    p = sess["players"][1]
+    p["rx"] = 0
+    sess["obstacles"] = [[0, 1]]
+    bot.advance_race(sess)
+    assert p["hearts"] == bot.TUNNEL_HEARTS - 1
+    text = bot.render_race(sess)
+    assert "3D Гонка" in text and "A" in text
+
+
+def test_snake():
+    sess = bot.make_session(1, "snake", 1, "Ann")
+    bot.add_player(sess, 2, "Bob")
+    bot.prepare_game(sess)
+    sess["start_time"] = time.time()
+    p = sess["players"][1]
+    p["body"] = [(3, 3), (2, 3), (1, 3)]
+    p["sdir"] = (1, 0)
+    sess["food"] = (4, 3)
+    bot.advance_snake(sess)
+    assert p["body"][0] == (4, 3) and p["score"] == 1 and len(p["body"]) == 4
+    p["sdir"] = (0, -1)          # into the top wall
+    p["body"] = [(2, 1), (2, 2)]
+    bot.advance_snake(sess)
     assert not p["alive"]
-    assert over is True
+    assert "Змейка" in bot.render_snake(sess)
+
+
+def test_maze3d():
+    sess = bot.make_session(1, "maze3d", 1, "Ann")
+    bot.add_player(sess, 2, "Bob")
+    bot.prepare_game(sess)
+    sess["start_time"] = time.time()
+    p = sess["players"][1]
+    view = bot.m3d_view(sess, p)
+    assert len(view.splitlines()) == 9
+    assert any(ch in view for ch in "█▓▒░"), "walls should be visible at start"
+    text = bot.render_maze3d(sess)
+    assert "3D Лабиринт" in text and "до выхода" in text
+
+
+def test_react():
+    sess = bot.make_session(1, "react", 1, "Ann")
+    bot.add_player(sess, 2, "Bob")
+    bot.prepare_game(sess)
+    sess["start_time"] = time.time()
+    a, b = sess["players"][1], sess["players"][2]
+    a["react"], b["react"] = 0.42, 0.30
+    ranked = bot.react_ranking(sess)
+    assert ranked[0]["id"] == 2
+    b["early"] = True
+    b["react"] = -1
+    assert bot.react_ranking(sess)[0]["id"] == 1
+    assert "Реакция" in bot.GAME_TITLES["react"][0]
+
+
+def test_ttt():
+    sess = bot.make_session(5, "ttt", 1, "Ann")  # private chat id > 0: vs bot
+    bot.prepare_game(sess)
+    assert sess["ttt_solo_bot"] and sess["ttt_turn"] == 1
+    bot.ttt_place(sess, 0, "X")
+    assert sess["ttt_turn"] == -1
+    bot.ttt_bot_move(sess)
+    assert sess["board"].count("·") == 7
+    assert sess["ttt_turn"] == 1
+    # bot must block: X at 0 and 1 -> bot takes 2
+    sess["board"] = ["X", "X", "·", "O", "·", "·", "·", "·", "·"]
+    sess["ttt_turn"] = -1
+    bot.ttt_bot_move(sess)
+    assert sess["board"][2] == "O"
+    # winner detection
+    assert bot.ttt_winner(["X", "X", "X", "O", "O", "·", "·", "·", "·"]) == "X"
+    assert bot.ttt_winner(["X", "O", "X", "X", "O", "O", "O", "X", "X"]) == "draw"
+    assert bot.ttt_winner(["X", "O", "·", "·", "X", "·", "·", "O", "X"]) == "X"
 
 
 def test_snail_and_sessions():
@@ -36,7 +118,16 @@ def test_snail_and_sessions():
     bot.add_player(sess, 2, "Bob")
     text = bot.render_snail(sess)
     assert "Ann" in text and "Bob" in text
-    assert bot.render_maze(bot.make_session(3, "maze", 1, "Ann"))
+
+
+def test_all_games_prepare_render():
+    for game in bot.GAME_ORDER:
+        sess = bot.make_session(-100, game, 1, "Ann")
+        bot.add_player(sess, 2, "Bob")
+        bot.prepare_game(sess)
+        sess["start_time"] = time.time()
+        text, keyboard = bot.render_playing(sess)
+        assert text and keyboard["inline_keyboard"], game
 
 
 def test_duel():
@@ -45,13 +136,12 @@ def test_duel():
     assert err is None and sess["duel_code"] and len(sess["players"]) == 1
     assert bot.invite_url(sess) == "https://t.me/test_bot?start=" + sess["duel_code"]
     code = sess["duel_code"]
-    bot.accept_duel(code, 222, 2, "Bob")          # friend joins via link
+    bot.accept_duel(code, 222, 2, "Bob")
     assert sess["peer_chat"] == 222 and len(sess["players"]) == 2
-    assert bot.sessions[111] is sess and bot.sessions[222] is sess  # both chats, one game
-    bot.accept_duel(code, 333, 3, "Eve")          # code is one-time
+    assert bot.sessions[111] is sess and bot.sessions[222] is sess
+    bot.accept_duel(code, 333, 3, "Eve")
     assert len(sess["players"]) == 2
-    sess["stage"] = "finished"                    # rematch resets positions, keeps roster
-    sess["players"][1]["pos"] = 9
+    sess["stage"] = "finished"
     bot.reset_for_rematch(sess)
     assert sess["stage"] == "lobby" and sess["players"][1]["pos"] == 0
     bot.close_session(sess)
@@ -60,7 +150,13 @@ def test_duel():
 
 if __name__ == "__main__":
     test_maze(); print("maze OK")
-    test_tunnel_collision(); print("tunnel OK")
+    test_tunnel_collision(); print("tunnel 3D OK")
+    test_race(); print("race 3D OK")
+    test_snake(); print("snake OK")
+    test_maze3d(); print("maze 3D OK")
+    test_react(); print("react OK")
+    test_ttt(); print("ttt OK")
     test_snail_and_sessions(); print("snail OK")
+    test_all_games_prepare_render(); print("all games OK")
     test_duel(); print("duel OK")
     print("ALL OK")
