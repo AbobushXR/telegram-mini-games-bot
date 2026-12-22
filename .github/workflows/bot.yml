@@ -1,0 +1,29 @@
+name: Telegram Mini Games Bot
+
+# GitHub is not a server: this runs the bot on an Actions runner for up to
+# ~6 hours per launch (GitHub-hosted job limit), then it must be relaunched
+# manually from the Actions tab. Real 24/7 hosting: see README (Render/Oracle).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: telegram-mini-games-bot
+  cancel-in-progress: true
+
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run bot
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: python -u bot.py
