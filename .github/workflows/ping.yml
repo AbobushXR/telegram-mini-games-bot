@@ -1,0 +1,25 @@
+name: Ping Render (keep bot awake)
+
+# Render free web services spin down after 15 min without inbound traffic.
+# This pings the health URL every 5 minutes so the bot stays up 24/7
+# (750 free instance-hours/month covers a full month).
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    if: vars.RENDER_HEALTH_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping health URL
+        env:
+          RENDER_HEALTH_URL: ${{ vars.RENDER_HEALTH_URL }}
+        run: |
+          curl -sS --max-time 120 "$RENDER_HEALTH_URL" >/dev/null && echo "ping OK" || echo "ping failed (service may be waking)"
