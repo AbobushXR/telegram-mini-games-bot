@@ -1521,7 +1521,7 @@ def mat_check(msg, chat_id, uid, name, text):
         return False
     if not has_mat(text):
         return False
-    if is_chat_admin(chat_id, uid):  # admins are exempt
+    if chat_id < 0 and is_chat_admin(chat_id, uid):  # group admins are exempt
         return False
     api_call("deleteMessage", {"chat_id": chat_id, "message_id": msg.get("message_id")})
     now = time.time()
@@ -2159,21 +2159,24 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
                               "На мат бот отвечает доброй версией текста." %
                      ("включена ✅" if matnice.get(chat_id) else "выключена ❌"))
         return True
-    if cmd in ("antispam", "slow", "mat"):
+    if cmd == "mat":  # works in groups, private chats and automation chats
+        if not is_private and not is_chat_admin(chat_id, uid):
+            send_message(chat_id, "🛡 Только админ чата.")
+            return True
+        if arg.lower() in ("on", "вкл", "1"):
+            mat_filter[chat_id] = True
+        elif arg.lower() in ("off", "выкл", "0"):
+            mat_filter[chat_id] = False
+        send_message(chat_id, "🤬 Фильтр мата: <b>%s</b>\nВкл/выкл: <code>/mat on</code> или <code>off</code>\n"
+                              "Матные сообщения удаляются (админов не трогает)." %
+                 ("включён ✅" if mat_filter.get(chat_id) else "выключен ❌"))
+        return True
+    if cmd in ("antispam", "slow"):
         if is_private:
             send_message(chat_id, "🛠 Это для групп.")
             return True
         if not is_chat_admin(chat_id, uid):
             send_message(chat_id, "🛡 Только админ чата.")
-            return True
-        if cmd == "mat":
-            if arg.lower() in ("on", "вкл", "1"):
-                mat_filter[chat_id] = True
-            elif arg.lower() in ("off", "выкл", "0"):
-                mat_filter[chat_id] = False
-            send_message(chat_id, "🤬 Фильтр мата: <b>%s</b>\nВкл/выкл: <code>/mat on</code> или <code>off</code>\n"
-                                  "Матные сообщения удаляются (админов не трогает)." %
-                         ("включён ✅" if mat_filter.get(chat_id) else "выключен ❌"))
             return True
         if cmd == "antispam":
             if arg.lower() in ("on", "вкл", "1"):
@@ -2339,10 +2342,12 @@ def handle_message(msg):
     if not user.get("is_bot") and not text.startswith("/"):
         if antispam_check(msg, chat_id, uid, name, text):
             return
-        if mat_check(msg, chat_id, uid, name, text):
-            return
-        if matnice.get(chat_id) and has_mat(text):  # kind replacement
+        bad = has_mat(text)
+        deleted = mat_check(msg, chat_id, uid, name, text) if bad else False
+        if bad and matnice.get(chat_id):  # kind replacement
             send_message(chat_id, "🌸 %s: %s" % (html.escape(name), html.escape(nice_text(text))))
+        if deleted:
+            return
     if not text.startswith("/"):
         eff = take_pending_effect(chat_id, uid)  # text typed after pressing an effect button
         if eff:
@@ -2812,9 +2817,14 @@ def handle_business_message(msg):
         eff = take_pending_effect(chat_id, uid)
         if eff:
             run_effect(chat_id, eff, text[:80], conn)
-        elif matnice.get(chat_id) and has_mat(text):  # kind replacement
-            send_message(chat_id, "🌸 %s: %s" % (html.escape(user.get("first_name") or "?"),
-                                                 html.escape(nice_text(text))), business=conn)
+            return
+        if has_mat(text):
+            if mat_filter.get(chat_id):  # delete in the conversation
+                api_call("deleteBusinessMessages",
+                         {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
+            if matnice.get(chat_id):  # kind replacement
+                send_message(chat_id, "🌸 %s: %s" % (html.escape(user.get("first_name") or "?"),
+                                                     html.escape(nice_text(text))), business=conn)
         return
     parts = text.split()
     addressed = "@" in parts[0]
@@ -2835,15 +2845,17 @@ def handle_business_message(msg):
         save_muted()
         send_message(chat_id, "🛡 Мут снят." if had else "🛡 Ты и так не в муте.", business=conn)
         return
-    if cmd == "matnice":
+    if cmd in ("mat", "matnice"):
         if owner is not None and uid != owner:
             return
+        store = mat_filter if cmd == "mat" else matnice
         if arg.lower() in ("on", "вкл", "1"):
-            matnice[chat_id] = True
+            store[chat_id] = True
         elif arg.lower() in ("off", "выкл", "0"):
-            matnice[chat_id] = False
-        send_message(chat_id, "🌸 Замена мата: <b>%s</b>" %
-                     ("включена ✅" if matnice.get(chat_id) else "выключена ❌"), business=conn)
+            store[chat_id] = False
+        label = "🤬 Удаление мата" if cmd == "mat" else "🌸 Замена мата"
+        send_message(chat_id, "%s: <b>%s</b>" %
+                     (label, "включено ✅" if store.get(chat_id) else "выключено ❌"), business=conn)
         return
     if cmd in ("mute", "unmute", "muted"):
         if owner is not None and uid != owner:

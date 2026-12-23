@@ -210,6 +210,10 @@ def test_tools():
     handled = bot.mat_check({"message_id": 1}, -77, 5, "Vasya", "да ну нахуй")
     assert handled
     bot.mat_filter.pop(-77)
+    # mat deletion also works in private chats (not only groups)
+    bot.mat_filter[500] = True
+    assert bot.mat_check({"message_id": 2}, 500, 7, "Me", "блин нахуй")
+    bot.mat_filter.pop(500)
     # anti-spam deletes after 6 messages in the window
     bot.antispam[-55] = True
     bot.recent_msgs.pop((-55, 1), None)
