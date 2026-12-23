@@ -311,6 +311,8 @@ def make_player(user_id, name, idx):
         "body": [], "sdir": (1, 0), "score": 0,
         # reaction
         "react": None, "early": False,
+        # pac-man
+        "spawn": (1, 1), "collected": "",
     }
 
 
@@ -339,12 +341,13 @@ GAME_TITLES = {
     "react": ("🎯 Реакция", "Появится «ЖМИ!» — кто нажмёт быстрее всех, тот выиграл. Нажал раньше сигнала — фальстарт!"),
     "snake": ("🐍 Змейка-арена", "Собирай ✦, расти и не врезайся в стены и чужие хвосты. Последний живой выигрывает!"),
     "ttt": ("⭕ Крестики-нолики", "3×3, ходы по очереди. В группе играют первые двое, в личке соло — против бота."),
+    "pacman": ("🎮 Пакман", "Ходи по карте стрелками, собирай буквы своего текста и убегай от призрака G. Кто съест больше букв?"),
     "tunnel": ("🕹 3D Тоннель", "Уклоняйся от блоков, летящих навстречу. У каждого 3 ❤️. Живучий выигрывает!"),
     "race": ("🏎 3D Гонка", "Дорога уходит вдаль: меняй полосу ⬅➡ и уклоняйся от препятствий. 3 ❤️. Кто продержится дольше?"),
     "maze3d": ("👁 3D Лабиринт", "Вид от первого лица: ⬆ вперёд, ⬇ назад, ⬅➡ повернуться. Кто первым найдёт выход?"),
 }
 
-GAME_ORDER = ["maze", "snail", "react", "snake", "ttt", "tunnel", "race", "maze3d"]
+GAME_ORDER = ["maze", "snail", "react", "snake", "ttt", "pacman", "tunnel", "race", "maze3d"]
 THREE_D_GAMES = ("tunnel", "race", "maze3d")
 
 
@@ -433,6 +436,8 @@ def playing_keyboard(sess):
         ])
     if g == "snake":
         return arrows_kb("snake")
+    if g == "pacman":
+        return arrows_kb("pm")
     if g == "react":
         return kb([[btn("⚡ ЖМИ!", "react:tap")], [btn("❌ Отмена", "cancel")]])
     return ttt_keyboard(sess)
@@ -842,6 +847,58 @@ def snake_ranking(sess):
                   key=lambda p: (p["alive"], p["score"], p["survived"]), reverse=True)
 
 
+# ---------------------------------------------------------------- PAC-MAN (playable)
+
+PM_W, PM_H = 15, 9
+
+
+def pm_new_maze():
+    walls = gen_maze(PM_W, PM_H)
+    for _ in range(14):  # loops: a perfect maze is a death trap for pac-man
+        x, y = random.randrange(1, PM_W - 1), random.randrange(1, PM_H - 1)
+        walls[y][x] = False
+    return walls
+
+
+def pm_move_ghosts(sess):
+    alive = [p for p in sess["players"].values() if p["alive"]]
+    for g in sess["pm_ghosts"]:
+        gx, gy = g
+        options = [(gx + dx, gy + dy) for dx, dy in DIRS
+                   if 0 <= gx + dx < PM_W and 0 <= gy + dy < PM_H
+                   and not sess["walls"][gy + dy][gx + dx]]
+        if not options:
+            continue
+        if alive and random.random() < 0.65:  # chase the nearest player
+            target = min(alive, key=lambda p: abs(p["x"] - gx) + abs(p["y"] - gy))
+            options.sort(key=lambda c: abs(c[0] - target["x"]) + abs(c[1] - target["y"]))
+            g[0], g[1] = options[0]
+        else:
+            g[0], g[1] = random.choice(options)
+
+
+def render_pacman(sess):
+    walls, w, h = sess["walls"], sess["w"], sess["h"]
+    grid = [["█" if walls[y][x] else " " for x in range(w)] for y in range(h)]
+    for (x, y), ch in sess["pm_pellets"].items():
+        grid[y][x] = html.escape(ch)
+    for gx, gy in sess["pm_ghosts"]:
+        grid[gy][gx] = "G"
+    for p in sess["players"].values():
+        if p["alive"]:
+            grid[p["y"]][p["x"]] = p["letter"]
+    board = "\n".join("".join(r) for r in grid)
+    elapsed = int(time.time() - sess["start_time"]) if sess["start_time"] else 0
+    lines = []
+    for p in sess["players"].values():
+        hearts = "❤️" * max(0, p["hearts"]) if p["alive"] else "💀"
+        lines.append("%s %s %s — %s  съел: %s" %
+                     (p["emoji"], html.escape(p["name"]), p["letter"], hearts,
+                      html.escape(p.get("collected") or "…")))
+    return ("<b>🎮 Пакман</b>  ⏱ %d c\n<pre>%s</pre>\n"
+            "Собирай буквы, G — призрак!\n%s" % (elapsed, html.escape(board), "\n".join(lines)))
+
+
 # ---------------------------------------------------------------- REACTION
 
 def render_react(sess):
@@ -990,6 +1047,8 @@ RANKING = {
     "race": lambda s: sorted(s["players"].values(),
                              key=lambda p: (p["alive"], p["death_tick"] or 10 ** 9, p["dist"]), reverse=True),
     "snake": snake_ranking,
+    "pacman": lambda s: sorted(s["players"].values(),
+                               key=lambda p: (p["alive"], p["score"]), reverse=True),
     "react": react_ranking,
     "ttt": lambda s: list(s["players"].values()),
 }
@@ -1009,6 +1068,8 @@ def render_playing(sess):
         return render_maze3d(sess), playing_keyboard(sess)
     if g == "snake":
         return render_snake(sess), playing_keyboard(sess)
+    if g == "pacman":
+        return render_pacman(sess), playing_keyboard(sess)
     if g == "react":
         return render_react(sess), playing_keyboard(sess)
     return render_ttt(sess), playing_keyboard(sess)
@@ -1055,7 +1116,8 @@ def update_message(sess, force=False):
         if not msg_id:
             continue
         if force or text != last.get(chat_id):
-            edit_message(chat_id, msg_id, text, k)
+            business = sess.get("business") if chat_id == sess["chat_id"] else None
+            edit_message(chat_id, msg_id, text, k, business=business)
             sess["_last_edit_ts"] = time.monotonic()
             last[chat_id] = text
     sess["last_text"] = text
@@ -1119,7 +1181,8 @@ def make_session(chat_id, game, user_id, name):
         "obstacles": [], "food": None, "board": None, "ttt_turn": None,
         "ttt_marks": {}, "ttt_order": [], "ttt_solo_bot": False,
         "ttt_result": None, "react_ready": False, "react_signal_ts": 0.0,
-        "viewer": None,
+        "viewer": None, "pm_text": None, "pm_pellets": {}, "pm_ghosts": [],
+        "business": None,
         # duel fields
         "duel_code": None, "peer_chat": None, "peer_msg_id": None, "peer_id": None,
         "created_ts": time.time(),
@@ -1152,6 +1215,28 @@ def prepare_game(sess):
         sess["w"], sess["h"] = w, h
         sess["fx"], sess["fy"] = w - 2, h - 2
         sess["dist"] = maze_distances(sess["walls"], w, h, sess["fx"], sess["fy"])
+    elif g == "pacman":
+        sess["walls"] = pm_new_maze()
+        sess["w"], sess["h"] = PM_W, PM_H
+        spawns = [(1, 1), (PM_W - 2, 1), (1, PM_H - 2), (PM_W - 2, PM_H - 2),
+                  (PM_W // 2, 1), (1, PM_H // 2), (PM_W - 2, PM_H // 2), (PM_W // 2, PM_H - 2)]
+        for x, y in spawns:
+            sess["walls"][y][x] = False
+        content = (sess.get("pm_text") or "ПРИВЕТ")[:40]
+        cells = [(x, y) for y in range(1, PM_H - 1) for x in range(1, PM_W - 1)
+                 if not sess["walls"][y][x]]
+        random.shuffle(cells)
+        pellets = {(x, y): content[i % len(content)]
+                   for i, (x, y) in enumerate(cells[:max(12, len(cells) * 3 // 4)])}
+        for p in sess["players"].values():
+            p["x"], p["y"] = spawns[p["idx"] % len(spawns)]
+            p["spawn"] = (p["x"], p["y"])
+            p["collected"] = ""
+            pellets.pop((p["x"], p["y"]), None)
+        cx, cy = PM_W // 2, PM_H // 2
+        sess["walls"][cy][cx] = False
+        sess["pm_ghosts"] = [[cx, cy]]
+        sess["pm_pellets"] = pellets
     elif g == "snake":
         occupied = set()
         for p in sess["players"].values():
@@ -1179,15 +1264,17 @@ def prepare_game(sess):
         sess["ttt_turn"] = sess["ttt_order"][0]
 
 
-def create_session(chat_id, game, user_id, name):
-    """Returns (sess, error_text)."""
+def create_session(chat_id, game, user_id, name, business=None):
+    """Returns (sess, error_text). business = chat-automation connection id."""
     old = sessions.get(chat_id)
     if old and old["stage"] in ("lobby", "playing"):
         return old, "⚠️ В этом чате уже идёт игра. Закончи её или нажми «Отмена»."
     sess = make_session(chat_id, game, user_id, name)
+    if business:
+        sess["business"] = business
     sessions[chat_id] = sess
     text, k = render_lobby(sess)
-    res = send_message(chat_id, text, k)
+    res = send_message(chat_id, text, k, business=business)
     if res and res.get("message_id"):
         sess["msg_id"] = res["message_id"]
         sess["last_text"] = text
@@ -1327,11 +1414,11 @@ ALL_COMMANDS_TEXT = (
     "<b>📜 Все команды</b>\n\n"
     "<b>🎮 Игры (группа или личка):</b>\n"
     "/games — меню игр\n"
-    "/maze /snail /react /snake /ttt /ascii3d /race /maze3d\n"
+    "/maze /snail /react /snake /ttt /pacman /ascii3d /race /maze3d\n"
     "/stop — отменить текущую игру\n\n"
     "<b>👥 Дуэль с другом в личке (1 на 1):</b>\n"
     "/duo или /duel — выбрать игру и получить ссылку-приглашение\n"
-    "/duo_maze /duo_snail /duo_react /duo_snake /duo_ttt /duo_tunnel /duo_race /duo_maze3d\n\n"
+    "/duo_maze /duo_snail /duo_react /duo_snake /duo_ttt /duo_tunnel /duo_race /duo_maze3d /duo_pacman\n\n"
     "<b>🛠 Инструменты (в группе, где бот админ):</b>\n"
     "/mute 10 или /mute — мут + удаление сообщений\n"
     "/supermute — мут на сутки\n"
@@ -1346,7 +1433,7 @@ ALL_COMMANDS_TEXT = (
     "/spam 5 текст (1–100) /spamstop\n\n"
     "<b>✨ Эффекты:</b>\n"
     "/anim /type /heart /rainbow /hack /magic /loading\n"
-    "/wave /spoiler /magnet /pacman /roulette /weather /glitch /typo /selfdestruct /walk /3dwalk /backrooms\n"
+    "/wave /spoiler /magnet /pacmanfx /roulette /weather /glitch /typo /selfdestruct /walk /3dwalk /backrooms\n"
     "/fire /matrix /rocket /spinner\n\n"
     "<b>🎲 Развлечения:</b>\n"
     "/coin /dice /roll 100 /8ball вопрос\n"
@@ -1371,7 +1458,7 @@ def menu_keyboard():
     return kb([
         [btn("🌀 Лабиринт", "game:maze"), btn("🐌 Улитки", "game:snail")],
         [btn("🎯 Реакция", "game:react"), btn("🐍 Змейка", "game:snake")],
-        [btn("⭕ Крестики-нолики", "game:ttt")],
+        [btn("⭕ Крестики-нолики", "game:ttt"), btn("🎮 Пакман", "game:pacman")],
         [btn("── 3D игры ──", "noop")],
         [btn("🕹 3D Тоннель", "game:tunnel"), btn("🏎 3D Гонка", "game:race")],
         [btn("👁 3D Лабиринт", "game:maze3d")],
@@ -1468,7 +1555,7 @@ def duel_menu_keyboard():
     return kb([
         [btn("🌀 Лабиринт 1 на 1", "duelgame:maze"), btn("🐌 Улитки 1 на 1", "duelgame:snail")],
         [btn("🎯 Реакция 1 на 1", "duelgame:react"), btn("🐍 Змейка 1 на 1", "duelgame:snake")],
-        [btn("⭕ Крестики-нолики 1 на 1", "duelgame:ttt")],
+        [btn("⭕ Крестики-нолики 1 на 1", "duelgame:ttt"), btn("🎮 Пакман 1 на 1", "duelgame:pacman")],
         [btn("🕹 3D Тоннель 1 на 1", "duelgame:tunnel"), btn("🏎 3D Гонка 1 на 1", "duelgame:race")],
         [btn("👁 3D Лабиринт 1 на 1", "duelgame:maze3d")],
     ])
@@ -1476,8 +1563,8 @@ def duel_menu_keyboard():
 
 CMD_TO_GAME = {
     "maze": "maze", "snail": "snail", "react": "react", "snake": "snake",
-    "ttt": "ttt", "ascii3d": "tunnel", "tunnel": "tunnel", "race": "race",
-    "maze3d": "maze3d",
+    "ttt": "ttt", "pacman": "pacman", "ascii3d": "tunnel", "tunnel": "tunnel",
+    "race": "race", "maze3d": "maze3d",
 }
 
 
@@ -1885,9 +1972,9 @@ def backrooms_frames(text):
     return frames
 
 
-TEXT_EFFECTS = ("hack", "magic", "loading", "wave", "spoiler", "magnet", "pacman",
+TEXT_EFFECTS = ("hack", "magic", "loading", "wave", "spoiler", "magnet",
                 "roulette", "weather", "glitch", "typo", "selfdestruct", "walk", "3dwalk",
-                "backrooms")
+                "backrooms", "pacmanfx")
 # commands whose own message is removed afterwards, leaving only the animation
 EFFECT_COMMANDS = set(TEXT_EFFECTS) | set(ANIMATIONS) | {"anim", "type", "typing", "rainbow"}
 
@@ -1897,7 +1984,7 @@ def text_effect(cmd, content):
     table = {"hack": (hack_frames, 0.6), "magic": (magic_frames, 0.8),
              "loading": (loading_frames, 0.35), "wave": (wave_frames, 0.5),
              "spoiler": (spoiler_frames, 0.6), "magnet": (magnet_frames, 0.6),
-             "pacman": (pacman_frames, 0.5), "roulette": (roulette_frames, 0.4),
+             "pacmanfx": (pacman_frames, 0.5), "roulette": (roulette_frames, 0.4),
              "weather": (weather_frames, 0.8), "glitch": (glitch_frames, 0.5),
              "typo": (typo_frames, 0.4), "walk": (walk_frames, 0.4),
              "3dwalk": (walk_frames, 0.4), "backrooms": (backrooms_frames, 0.5)}
@@ -2743,7 +2830,9 @@ def handle_message(msg):
             send_message(chat_id, err)
     elif cmd in CMD_TO_GAME:
         with lock:
-            _, err = create_session(chat_id, CMD_TO_GAME[cmd], uid, name)
+            sess, err = create_session(chat_id, CMD_TO_GAME[cmd], uid, name)
+            if sess and not err and CMD_TO_GAME[cmd] == "pacman" and len(text.split(None, 1)) > 1:
+                sess["pm_text"] = text.split(None, 1)[1][:40]
         if err:
             send_message(chat_id, err)
     elif cmd == "stop":
@@ -2754,7 +2843,11 @@ def handle_message(msg):
                 close_session(sess)
         for cid, mid in targets:
             if mid:
-                delete_message(cid, mid)
+                if sess.get("business") and cid == sess["chat_id"]:
+                    api_call("deleteBusinessMessages",
+                             {"business_connection_id": sess["business"], "message_ids": [mid]})
+                else:
+                    delete_message(cid, mid)
         if sess:
             send_message(chat_id, "❌ Игра отменена. /games — новая игра.")
             peer = sess.get("peer_chat")
@@ -2940,7 +3033,8 @@ def handle_callback(cq):
             answer_callback(cb_id, "Отменено")
             for cid, mid in targets:
                 if mid:
-                    edit_message(cid, mid, "❌ Игра отменена. /games — новая.")
+                    edit_message(cid, mid, "❌ Игра отменена. /games — новая.",
+                                 business=sess.get("business") if cid == sess["chat_id"] else None)
             return
 
         if data == "rematch":
@@ -3082,6 +3176,41 @@ def handle_callback(cq):
                 answer_callback(cb_id)
                 update_message(sess)
 
+        elif sess["game"] == "pacman" and data.startswith("pm:"):
+            if not p["alive"]:
+                answer_callback(cb_id, "💀 Ты выбыл", alert=True)
+                return
+            d = data.split(":", 1)[1]
+            dx, dy = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}.get(d, (0, 0))
+            nx, ny = p["x"] + dx, p["y"] + dy
+            if sess["walls"][ny][nx]:
+                answer_callback(cb_id, "🧱 Стена!")
+                return
+            p["x"], p["y"] = nx, ny
+            if (nx, ny) in sess["pm_pellets"]:
+                ch = sess["pm_pellets"].pop((nx, ny))
+                p["collected"] = (p.get("collected") or "") + ch
+                p["score"] += 1
+            pm_move_ghosts(sess)
+            if (p["x"], p["y"]) in [tuple(g) for g in sess["pm_ghosts"]]:
+                p["hearts"] -= 1
+                if p["hearts"] <= 0:
+                    p["alive"] = False
+                    answer_callback(cb_id, "💀 Тебя съел призрак!")
+                    if not any(pl["alive"] for pl in sess["players"].values()):
+                        finish_game(sess)
+                    else:
+                        update_message(sess, force=True)
+                    return
+                p["x"], p["y"] = p["spawn"]
+                answer_callback(cb_id, "👻 Призрак! Минус жизнь")
+            else:
+                answer_callback(cb_id)
+            if not sess["pm_pellets"]:
+                finish_game(sess)
+            else:
+                update_message(sess)
+
         elif sess["game"] == "snake" and data.startswith("snake:"):
             if not p["alive"]:
                 answer_callback(cb_id, "💀 Ты выбыл", alert=True)
@@ -3145,7 +3274,7 @@ BUSINESS_HELP = (
     "/joke /fact /quote /slot /rate текст /love Аня Боря /split A B C D\n"
     "/calc 2+2 /password 16 /uuid /sha256 текст /base64 текст\n"
     "/anim /type /heart /rainbow /hack /magic /loading\n"
-    "/wave /spoiler /magnet /pacman /roulette /weather /glitch /typo /selfdestruct /walk /3dwalk /backrooms\n"
+    "/wave /spoiler /magnet /pacmanfx /roulette /weather /glitch /typo /selfdestruct /walk /3dwalk /backrooms\n"
     "/fire /matrix /rocket /spinner\n\n"
     "<b>🛡 Модерация в чатах:</b>\n"
     "/mute 10 — ответь на сообщение: его сообщения удаляются\n"
@@ -3208,6 +3337,7 @@ def handle_business_message(msg):
     text = (msg.get("text") or "").strip()
     user = msg.get("from") or {}
     uid = user.get("id", 0)
+    name = user.get("first_name") or "Игрок"
     owner = business_owner(conn)
     counter_mute = text.lower().startswith(("/antimuteme", "/countermute"))
 
@@ -3322,6 +3452,14 @@ def handle_business_message(msg):
             muted.pop((chat_id, target), None)
             save_muted()
             send_message(chat_id, "🔊 Мут снят.", business=conn)
+        return
+    if cmd in CMD_TO_GAME:  # games work in chat-automation conversations too
+        with lock:
+            sess, err = create_session(chat_id, CMD_TO_GAME[cmd], uid, name, business=conn)
+            if sess and not err and CMD_TO_GAME[cmd] == "pacman" and len(text.split(None, 1)) > 1:
+                sess["pm_text"] = text.split(None, 1)[1][:40]
+        if err:
+            send_message(chat_id, err, business=conn)
         return
     if cmd in ("anim", "type", "typing", "rainbow") or cmd in TEXT_EFFECTS or cmd in ANIMATIONS:
         # drop the command message, keep only the animation

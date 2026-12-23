@@ -80,6 +80,44 @@ def test_maze3d():
     assert "3D Лабиринт" in text and "до выхода" in text
 
 
+def test_pacman():
+    sess = bot.make_session(1, "pacman", 1, "Ann")
+    bot.add_player(sess, 2, "Bob")
+    sess["pm_text"] = "ПРИВЕТ"
+    bot.prepare_game(sess)
+    sess["stage"] = "playing"
+    sess["start_time"] = time.time()
+    bot.sessions[1] = sess
+    assert sess["pm_pellets"] and sess["pm_ghosts"]
+    assert "Пакман" in bot.render_pacman(sess)
+    p = sess["players"][1]
+    nxt = None
+    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        if not sess["walls"][p["y"] + dy][p["x"] + dx]:
+            nxt = (p["x"] + dx, p["y"] + dy, dx, dy)
+            break
+    assert nxt
+    nx, ny, dx, dy = nxt
+    sess["pm_pellets"][(nx, ny)] = "Ы"
+    sess["pm_ghosts"] = [[14, 8]]  # far away
+    dname = {(1, 0): "right", (-1, 0): "left", (0, 1): "down", (0, -1): "up"}[(dx, dy)]
+    bot.handle_callback({"id": "cb", "data": "pm:" + dname, "from": {"id": 1, "first_name": "Ann"},
+                         "message": {"message_id": 1, "chat": {"id": 1, "type": "private"}}})
+    assert (p["x"], p["y"]) == (nx, ny) and "Ы" in p["collected"]
+    bot.sessions.pop(1)
+
+
+def test_business_game():
+    bot.business_conns[77] = "conn-1"
+    bot.handle_business_message({"business_connection_id": "conn-1", "chat": {"id": 7777},
+                                 "message_id": 1, "from": {"id": 77},
+                                 "text": "/pacman МОЙТЕКСТ"})
+    sess = bot.sessions.get(7777)
+    assert sess and sess["business"] == "conn-1" and sess["pm_text"] == "МОЙТЕКСТ"
+    bot.close_session(sess)
+    bot.business_conns.pop(77)
+
+
 def test_react():
     sess = bot.make_session(1, "react", 1, "Ann")
     bot.add_player(sess, 2, "Bob")
@@ -530,6 +568,8 @@ if __name__ == "__main__":
     test_snake(); print("snake OK")
     test_maze3d(); print("maze 3D OK")
     test_react(); print("react OK")
+    test_pacman(); print("pacman game OK")
+    test_business_game(); print("game in secretary chat OK")
     test_ttt(); print("ttt OK")
     test_snail_and_sessions(); print("snail map OK")
     test_tools(); print("tools OK")
