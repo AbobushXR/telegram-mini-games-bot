@@ -172,7 +172,7 @@ def test_tools():
     first = hf[0].splitlines()
     # 10 rows x 13 cells (an emoji cell can be 1-2 code points)
     assert len(first) == 10 and all(13 <= len(r) <= 26 for r in first)
-    assert sum(first, "").count("❤️") > 3
+    assert "".join(first).count("❤️") > 3
     rf = bot.rainbow_frames("привет")
     assert rf and "🔴п" in rf[0] and "🔵" in rf[1]
     # mat filter
