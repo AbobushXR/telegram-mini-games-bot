@@ -397,6 +397,19 @@ def test_co_devs():
     bot.DEV_ID = None
 
 
+def test_connect_group():
+    bot.DEV_ID = 1
+    bot.handle_message({"message_id": 1,
+                        "chat": {"id": -100, "type": "supergroup", "title": "My Group"},
+                        "from": {"id": 5, "first_name": "Bob"}, "text": "hi"})
+    assert bot.known_chats[-100]["title"] == "My Group"
+    bot.handle_dev_command("connect", "-100", "/connect -100", 10, 1, "Dev")
+    assert bot.dev_target == -100
+    bot.handle_dev_command("disconnect", "", "/disconnect", 10, 1, "Dev")
+    assert bot.dev_target is None
+    bot.DEV_ID = None
+
+
 def test_clear_chat():
     bot.recent_ids.clear()
     for i in range(250):
@@ -467,6 +480,7 @@ if __name__ == "__main__":
     test_dev_pranks(); print("dev pranks OK")
     test_co_devs(); print("co-developers OK")
     test_clear_chat(); print("clear chat OK")
+    test_connect_group(); print("connect to group OK")
     test_antimute_and_animations(); print("antimute + animations OK")
     test_duel(); print("duel OK")
     print("ALL OK")

@@ -44,6 +44,8 @@ pending_dev = {}          # (chat_id, dev_id) -> "label" | "prank": waiting for 
 user_names = {}           # user_id -> first name (last seen)
 user_usernames = {}       # user_id -> @username (lowercase, last seen)
 user_last = {}            # user_id -> last activity timestamp
+known_chats = {}          # chat_id -> {"title", "type", "ts"}: groups the bot was added to
+relay_ids = {}            # message_id -> chat_id of messages the developer relayed
 
 MAX_PLAYERS = 8
 MAZE_W, MAZE_H = 13, 13
@@ -2465,7 +2467,7 @@ def dev_disconnect(chat_id):
 def resolve_user(arg):
     """User id from '123456789' or '@username' (usernames seen by the bot)."""
     arg = (arg or "").strip()
-    if arg.isdigit():
+    if arg.lstrip("-").isdigit():  # user id or group id (-100...)
         return int(arg)
     key = arg.lstrip("@").lower()
     for u, un in user_usernames.items():
@@ -2519,12 +2521,19 @@ def handle_dev_command(cmd, arg, text, chat_id, uid, name):
     if cmd == "users":
         ids = sorted(stats["users"])
         rows = []
-        for u in ids[:24]:
+        for u in ids[:16]:
             nick = "@" + user_usernames[u] if u in user_usernames else str(u)
             mark = "✅ " if u == dev_target else ("⭐ " if u == DEV_ID else "")
             rows.append([btn((mark + "👤 " + user_names.get(u, "?") + " " + nick)[:60], "devconn:%d" % u)])
+        groups = [(cid, info) for cid, info in known_chats.items()
+                  if info["type"] in ("group", "supergroup", "channel")]
+        groups.sort(key=lambda x: -x[1]["ts"])
+        for cid, info in groups[:12]:
+            mark = "✅ " if cid == dev_target else ""
+            rows.append([btn((mark + "👥 " + info["title"])[:60], "devconn:%d" % cid)])
         rows.append([btn("⏏️ Отключиться", "devdisconnect")])
-        send_message(chat_id, "👥 <b>Пользователи (%d)</b> — нажми, чтобы подключиться:" % len(ids), kb(rows))
+        send_message(chat_id, "👥 <b>Люди и группы (%d)</b> — нажми, чтобы подключиться:"
+                     % (len(ids) + len(groups)), kb(rows))
         return True
     if cmd == "connect":
         if not arg:
@@ -2573,6 +2582,10 @@ def handle_message(msg):
     uid = user.get("id", 0)
     name = user.get("first_name") or "Игрок"
     record_id(chat_id, msg.get("message_id"))
+    if chat_id:
+        known_chats[chat_id] = {"title": chat.get("title") or name,
+                                "type": chat.get("type") or "private",
+                                "ts": time.time()}
     if uid and not user.get("is_bot"):
         touch_stats(uid)
         user_names[uid] = name
@@ -2636,12 +2649,21 @@ def handle_message(msg):
         if deleted:
             return
     if not text.startswith("/"):
-        if is_dev(uid) and dev_target:  # developer writes into the user's chat
-            send_message(dev_target, dev_prefix() + html.escape(text))
+        if is_dev(uid) and dev_target:  # developer writes into the chat
+            res = send_message(dev_target, dev_prefix() + html.escape(text))
+            if res and res.get("message_id") and dev_target < 0:
+                relay_ids[res["message_id"]] = dev_target
+                for key in list(relay_ids)[:-200]:
+                    relay_ids.pop(key, None)
             return
-        if dev_target == uid and not is_dev(uid):  # user reply comes back to the developer
+        if dev_target == uid and not is_dev(uid):  # private user reply comes back to the developer
             send_message(dev_target_by or DEV_ID, "💬 <b>%s</b> (<code>%s</code>): %s" %
                          (html.escape(name), uid, html.escape(text)))
+        elif dev_target == chat_id and dev_target < 0 and not is_dev(uid):
+            rt = msg.get("reply_to_message") or {}
+            if rt.get("message_id") in relay_ids:  # group reply to a message the dev relayed
+                send_message(dev_target_by or DEV_ID, "💬 <b>%s</b> (<code>%s</code>): %s" %
+                             (html.escape(name), uid, html.escape(text)))
         eff = take_pending_effect(chat_id, uid)  # text typed after pressing an effect button
         if eff:
             run_effect(chat_id, eff, text[:80])
