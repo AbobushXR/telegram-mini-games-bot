@@ -327,12 +327,15 @@ def test_antimute_and_animations():
     # counter-mute in private clears your mutes everywhere (incl. other bots' mutes)
     bot.muted[(500, 7)] = time.time() + 600
     bot.muted[(-300, 7)] = time.time() + 600
+    bot.known_chats[-300] = {"title": "G", "type": "supergroup", "ts": time.time()}
     bot.handle_tool_command("antimuteme", "", "/antimuteme",
                             {"chat": {"id": 500, "type": "private"}, "from": {"id": 7}},
                             500, 7, "Me", True)
     assert not [k for k in bot.muted if k[1] == 7]
-    assert 7 in (bot.antimute.get(-300) or set())   # protected from new mutes there
+    # even a mute set by another bot gets targeted in every known group
+    assert 7 in (bot.antimute.get(-300) or set())
     bot.antimute.pop(-300)
+    bot.known_chats.pop(-300)
 
 
 def test_dev_console():

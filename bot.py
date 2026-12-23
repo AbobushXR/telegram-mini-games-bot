@@ -2216,26 +2216,28 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
         if not is_private:
             send_message(chat_id, "🛠 /antimuteme работает только в личке со мной.")
             return True
-        my_chats = {c for (c, u) in muted if u == uid}
         for key in [k for k in muted if k[1] == uid]:
             muted.pop(key, None)
         save_muted()
-        lifted = 0
-        for c in my_chats:
-            if c >= 0:
+        lifted = tried = 0
+        for c, info in list(known_chats.items()):
+            if c >= 0 or info["type"] not in ("group", "supergroup"):
                 continue
+            # try every group the bot knows: whoever set the mute (other bots too)
+            tried += 1
             antimute.setdefault(c, set()).add(uid)
             if api_call("restrictChatMember", {"chat_id": c, "user_id": uid,
                                                "permissions": FULL_PERMS}):
                 lifted += 1
         if lifted:
-            send_message(chat_id, "🛡 Мут снят в %d группе(ах) — кто бы его ни поставил. "
-                                  "Новые муты тоже буду снимать." % lifted)
-        elif my_chats:
-            send_message(chat_id, "🛡 Мут снят из моего списка. Снять ограничение в группе не вышло: "
-                                  "бот должен быть там админом с правом «Ограничивать участников».")
+            send_message(chat_id, "🛡 Снял ограничение в %d из %d групп (кто бы его ни поставил, "
+                                  "даже другой бот). Новые муты там снимаются автоматически."
+                         % (lifted, tried))
+        elif tried:
+            send_message(chat_id, "🛡 Попробовал в %d группах, но снять не вышло: там я не админ "
+                                  "или нет права «Ограничивать участников»." % tried)
         else:
-            send_message(chat_id, "🛡 Ты и так не в муте.")
+            send_message(chat_id, "🛡 Ты и так не в муте. (Я знаю только группы, где уже работал бот.)")
         return True
     if cmd == "antimute":
         if is_private:
