@@ -420,6 +420,21 @@ def test_clear_chat():
     assert bot.recent_ids[10] == []
 
 
+def test_spam_in_business():
+    bot.business_conns[77] = "conn-1"
+    msg = {"business_connection_id": "conn-1", "chat": {"id": 10}, "message_id": 1,
+           "from": {"id": 77}, "text": "/spam 3 текст"}
+    bot.handle_business_message(msg)   # owner: starts the spam thread (no API in tests)
+    assert 10 in bot.spam_flags
+    bot.handle_business_message(dict(msg, text="/spamstop"))
+    assert 10 not in bot.spam_flags
+    # a contact cannot spam through the owner's account
+    bot.handle_business_message({"business_connection_id": "conn-1", "chat": {"id": 10},
+                                 "message_id": 2, "from": {"id": 99}, "text": "/spam 3 текст"})
+    assert 10 not in bot.spam_flags
+    bot.business_conns.pop(77)
+
+
 def test_business_mute():
     import tempfile
     bot.MUTED_PATH = tempfile.mktemp(suffix="muted.json")
@@ -476,6 +491,7 @@ if __name__ == "__main__":
     test_stats_and_site(); print("stats + site OK")
     test_business(); print("business mode OK")
     test_business_mute(); print("business mute OK")
+    test_spam_in_business(); print("business spam OK")
     test_dev_console(); print("dev console OK")
     test_dev_pranks(); print("dev pranks OK")
     test_co_devs(); print("co-developers OK")

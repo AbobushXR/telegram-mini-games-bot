@@ -1507,11 +1507,15 @@ def clamp_count(value, default=5, lo=1, hi=100):
     return max(lo, min(n, hi))
 
 
-def spam_worker(chat_id, n, content, stop, delay):
+def spam_worker(chat_id, n, content, stop, delay, business=None):
     for _ in range(n):
         if stop.is_set():
             break
-        send_message(chat_id, html.escape(content))
+        res = send_message(chat_id, html.escape(content), business=business)
+        if res is False:  # flood control: slow down and retry once
+            time.sleep(3)
+            if not stop.is_set():
+                send_message(chat_id, html.escape(content), business=business)
         time.sleep(delay)
 
 
@@ -3222,6 +3226,32 @@ def handle_business_message(msg):
         label = "🤬 Удаление мата" if cmd == "mat" else "🌸 Замена мата"
         send_message(chat_id, "%s: <b>%s</b>" %
                      (label, "включено ✅" if store.get(chat_id) else "выключено ❌"), business=conn)
+        return
+    if cmd in ("spam", "spamstop"):
+        if owner is not None and uid != owner:
+            return
+        if cmd == "spamstop":
+            stop = spam_flags.pop(chat_id, None)
+            if stop:
+                stop.set()
+            send_message(chat_id, "🛑 Спам остановлен." if stop else "Нечего останавливать.", business=conn)
+            return
+        n = clamp_count(arg, default=5, lo=1, hi=100)
+        pieces = text.split(None, 2)
+        content = pieces[2] if len(pieces) > 2 else ""
+        rt = msg.get("reply_to_message") or {}
+        content = content or rt.get("text") or ""
+        if not content:
+            send_message(chat_id, "Напиши: <code>/spam 5 текст</code> (1–100)", business=conn)
+            return
+        stop = threading.Event()
+        old = spam_flags.get(chat_id)
+        if old:
+            old.set()
+        spam_flags[chat_id] = stop
+        threading.Thread(target=spam_worker,
+                         args=(chat_id, n, content[:300], stop, 0.5, conn), daemon=True).start()
+        send_message(chat_id, "💣 Спамлю %d раз. Стоп: /spamstop" % n, business=conn)
         return
     if cmd in ("mute", "unmute", "muted"):
         if owner is not None and uid != owner:
