@@ -256,6 +256,30 @@ def test_business():
     bot.handle_business_connection({"id": "conn-1", "is_enabled": False, "user": {"id": 77}})
 
 
+def test_business_mute():
+    import tempfile
+    bot.MUTED_PATH = tempfile.mktemp(suffix="muted.json")
+    bot.muted.clear()
+    bot.business_conns[77] = "conn-1"
+
+    def bmsg(uid, text, reply=None, mid=1):
+        m = {"business_connection_id": "conn-1", "chat": {"id": 10}, "message_id": mid,
+             "from": {"id": uid}, "text": text}
+        if reply is not None:
+            m["reply_to_message"] = {"from": {"id": reply, "first_name": "Contact"}}
+        return m
+
+    bot.handle_business_message(bmsg(77, "/mute 5", reply=99))   # owner mutes the contact
+    assert (10, 99) in bot.muted
+    bot.handle_business_message(bmsg(99, "привет"))             # contact: deleted (no crash)
+    bot.handle_business_message(bmsg(99, "/mute 5", reply=77))  # contact cannot mute the owner
+    assert (10, 77) not in bot.muted
+    bot.handle_business_message(bmsg(77, "/unmute", reply=99))
+    assert (10, 99) not in bot.muted
+    bot.business_conns.pop(77)
+    bot.muted.clear()
+
+
 def test_duel():
     bot.BOT_USERNAME = "test_bot"
     sess, err = bot.create_duel(111, "snail", 1, "Ann")
@@ -287,5 +311,6 @@ if __name__ == "__main__":
     test_all_games_prepare_render(); print("all games OK")
     test_stats_and_site(); print("stats + site OK")
     test_business(); print("business mode OK")
+    test_business_mute(); print("business mute OK")
     test_duel(); print("duel OK")
     print("ALL OK")

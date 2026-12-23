@@ -1853,7 +1853,9 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
         return True
     if cmd in ("mute", "supermute", "unmute", "ban", "unban", "del", "pin", "unpin", "muted"):
         if is_private:
-            send_message(chat_id, "🛠 Это для групп. В личке доступны /anim и /id.")
+            send_message(chat_id, "🛠 В личке со мной мутить некого. Мут с автоудалением работает "
+                                  "в группах и в чатах из «Автоматизации чатов» (там: /mute в ответ на сообщение). "
+                                  "Доступны /anim /type /heart /rainbow /id и другие.")
             return True
         if not is_chat_admin(chat_id, uid):
             send_message(chat_id, "🛡 Только админ чата может это делать.")
@@ -2293,6 +2295,9 @@ BUSINESS_HELP = (
     "/joke /fact /quote /slot /rate текст /love Аня Боря /split A B C D\n"
     "/calc 2+2 /password 16 /uuid /sha256 текст /base64 текст\n"
     "/anim текст /type текст /heart /rainbow текст\n\n"
+    "<b>🛡 Модерация в чатах:</b>\n"
+    "/mute 10 — ответь на сообщение: его сообщения удаляются\n"
+    "/unmute /muted\n\n"
     "Игры с кнопками и модерация — в личке со мной (@MySuperGame2026_bot) или в группе.\n"
     "Отвечаю на команды владельца аккаунта или на команды вида <code>/ping@MySuperGame2026_bot</code>."
 )
@@ -2332,9 +2337,21 @@ def handle_business_message(msg):
     text = (msg.get("text") or "").strip()
     user = msg.get("from") or {}
     uid = user.get("id", 0)
+    owner = business_owner(conn)
+
+    # mute in private chats = auto-delete: the restricted person's messages vanish
+    until = muted.get((chat_id, uid))
+    if until:
+        if time.time() >= until:
+            muted.pop((chat_id, uid), None)
+            save_muted()
+        elif owner is not None and uid != owner:
+            api_call("deleteBusinessMessages",
+                     {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
+            return
+
     if not text.startswith("/"):
         return
-    owner = business_owner(conn)
     parts = text.split()
     addressed = "@" in parts[0]
     if owner is not None and uid != owner and not addressed:
@@ -2348,6 +2365,36 @@ def handle_business_message(msg):
         return
     if cmd == "id":
         send_message(chat_id, "Чат: <code>%s</code>\nТы: <code>%s</code>" % (chat_id, uid), business=conn)
+        return
+    if cmd in ("mute", "unmute", "muted"):
+        if owner is not None and uid != owner:
+            send_message(chat_id, "🛡 Мут может ставить только владелец аккаунта.", business=conn)
+            return
+        rt = msg.get("reply_to_message") or {}
+        target = (rt.get("from") or {}).get("id")
+        if cmd == "muted":
+            now = time.time()
+            active = ["• <code>%s</code> — ещё %d мин" % (u, int((t - now) // 60) + 1)
+                      for (c, u), t in muted.items() if c == chat_id and t > now]
+            send_message(chat_id, ("🤐 Замучены:\n" + "\n".join(active)) if active else "Никого нет в муте.",
+                         business=conn)
+            return
+        if not target:
+            send_message(chat_id, "Ответь на сообщение человека: <code>/%s</code>" % cmd, business=conn)
+            return
+        if target == owner:
+            send_message(chat_id, "Себя мутить нельзя 🙂", business=conn)
+            return
+        if cmd == "mute":
+            mins = clamp_count(arg, default=10, lo=1, hi=10080)
+            muted[(chat_id, target)] = int(time.time()) + mins * 60
+            save_muted()
+            send_message(chat_id, "🤐 Мут на %d мин: его сообщения в этом чате будут удаляться." % mins,
+                         business=conn)
+        else:
+            muted.pop((chat_id, target), None)
+            save_muted()
+            send_message(chat_id, "🔊 Мут снят.", business=conn)
         return
     if cmd in ("anim", "type", "typing", "heart", "rainbow"):
         content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
