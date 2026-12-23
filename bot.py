@@ -3385,7 +3385,8 @@ def handle_business_message(msg):
         if time.time() >= until:
             muted.pop((chat_id, uid), None)
             save_muted()
-        elif owner is not None and uid != owner:
+        elif owner is not None and uid != owner and not restore_mode.get(chat_id):
+            # restore mode on = the mute is countered, nothing is deleted
             api_call("deleteBusinessMessages",
                      {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
             return

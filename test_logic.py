@@ -539,6 +539,26 @@ def test_restore_deleted():
     bot.handle_deleted_business_messages({"business_connection_id": "c", "chat": {"id": 10},
                                           "message_ids": [5]})
     assert (10, 5) not in bot.business_cache     # restored (resent) and consumed
+    # restore mode also counters our own mute: nothing is deleted
+    calls = []
+    orig = bot.api_call
+    bot.api_call = lambda m, p=None, timeout=35: calls.append(m) or None
+    bot.business_conns[77] = "c"   # owner known: mute enforcement can act
+    try:
+        bot.muted[(10, 99)] = time.time() + 600
+        bot.handle_business_message({"business_connection_id": "c", "chat": {"id": 10},
+                                     "message_id": 6, "from": {"id": 99, "first_name": "Bob"},
+                                     "text": "ещё секрет"})
+        assert "deleteBusinessMessages" not in calls
+        bot.restore_mode[10] = False
+        bot.handle_business_message({"business_connection_id": "c", "chat": {"id": 10},
+                                     "message_id": 7, "from": {"id": 99, "first_name": "Bob"},
+                                     "text": "и ещё"})
+        assert "deleteBusinessMessages" in calls
+    finally:
+        bot.api_call = orig
+        bot.muted.pop((10, 99), None)
+        bot.business_conns.pop(77, None)
     bot.restore_mode.pop(10)
 
 
