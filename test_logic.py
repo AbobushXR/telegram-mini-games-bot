@@ -183,6 +183,12 @@ def test_tools():
     for cmd in bot.TEXT_EFFECTS:  # every text effect produces frames
         eff = bot.text_effect(cmd, "Привет")
         assert eff and eff[0] and isinstance(eff[2], bool), cmd
+    wf = bot.walk_frames("Привет")
+    indents = [len(f) - len(f.lstrip()) for f in wf[:-1]]
+    assert indents[0] == 0 and max(indents) == 8          # goes right...
+    mid = indents.index(max(indents))
+    assert indents[mid + 1] < max(indents)                 # ...then left
+    assert wf[-1] == "Привет"
     assert bot.text_effect("nope", "x") is None
     # button menus cover the same actions as the commands
     fx = [b["callback_data"] for row in bot.effects_keyboard()["inline_keyboard"] for b in row]
