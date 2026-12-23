@@ -278,12 +278,15 @@ def test_antimute_and_animations():
     assert 42 not in (bot.antimute.get(-98) or set())
     assert (-98, 42) in bot.muted
     bot.muted.pop((-98, 42))
-    # counter-mute works in private chats (e.g. via chat automation)
+    # counter-mute in private clears your mutes everywhere (incl. other bots' mutes)
     bot.muted[(500, 7)] = time.time() + 600
+    bot.muted[(-300, 7)] = time.time() + 600
     bot.handle_tool_command("antimuteme", "", "/antimuteme",
                             {"chat": {"id": 500, "type": "private"}, "from": {"id": 7}},
                             500, 7, "Me", True)
-    assert (500, 7) not in bot.muted
+    assert not [k for k in bot.muted if k[1] == 7]
+    assert 7 in (bot.antimute.get(-300) or set())   # protected from new mutes there
+    bot.antimute.pop(-300)
 
 
 def test_business_mute():

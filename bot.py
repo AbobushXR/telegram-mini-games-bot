@@ -1824,13 +1824,32 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
         send_message(chat_id, "💣 Спамлю %d раз. Стоп: /spamstop" % n)
         return True
     if cmd in ("antimuteme", "countermute"):
-        # works only in private chats (incl. chat automation), not in groups
+        # private chat only: clears your mutes everywhere and lifts real
+        # restrictions in groups where the bot is admin (whoever set them,
+        # other bots included), then keeps protecting you from new mutes.
         if not is_private:
             send_message(chat_id, "🛠 /antimuteme работает только в личке со мной.")
             return True
-        had = muted.pop((chat_id, uid), None)
+        my_chats = {c for (c, u) in muted if u == uid}
+        for key in [k for k in muted if k[1] == uid]:
+            muted.pop(key, None)
         save_muted()
-        send_message(chat_id, "🛡 Мут снят." if had else "🛡 Ты и так не в муте.")
+        lifted = 0
+        for c in my_chats:
+            if c >= 0:
+                continue
+            antimute.setdefault(c, set()).add(uid)
+            if api_call("restrictChatMember", {"chat_id": c, "user_id": uid,
+                                               "permissions": FULL_PERMS}):
+                lifted += 1
+        if lifted:
+            send_message(chat_id, "🛡 Мут снят в %d группе(ах) — кто бы его ни поставил. "
+                                  "Новые муты тоже буду снимать." % lifted)
+        elif my_chats:
+            send_message(chat_id, "🛡 Мут снят из моего списка. Снять ограничение в группе не вышло: "
+                                  "бот должен быть там админом с правом «Ограничивать участников».")
+        else:
+            send_message(chat_id, "🛡 Ты и так не в муте.")
         return True
     if cmd == "antimute":
         if is_private:
