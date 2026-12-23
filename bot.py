@@ -1521,15 +1521,50 @@ def play_typing(chat_id, text, business=None):
         edit_message(chat_id, mid, f, business=business)
 
 
-HEART_SHAPE = ["  ♥♥♥   ♥♥♥  ", " ♥♥♥♥♥ ♥♥♥♥♥ ", " ♥♥♥♥♥♥♥♥♥♥♥ ",
-               "  ♥♥♥♥♥♥♥♥♥  ", "   ♥♥♥♥♥♥♥   ", "    ♥♥♥♥♥    ",
-               "     ♥♥♥     ", "      ♥      "]
+BIG_HEART = [
+    "  ♥♥♥   ♥♥♥  ",
+    " ♥♥♥♥♥ ♥♥♥♥♥ ",
+    "♥♥♥♥♥♥♥♥♥♥♥♥♥",
+    "♥♥♥♥♥♥♥♥♥♥♥♥♥",
+    " ♥♥♥♥♥♥♥♥♥♥♥ ",
+    "  ♥♥♥♥♥♥♥♥♥  ",
+    "   ♥♥♥♥♥♥♥   ",
+    "    ♥♥♥♥♥    ",
+    "     ♥♥♥     ",
+    "      ♥      ",
+]
+HEART_COLORS = ["❤️", "🧡", "💛", "💚", "💙", "💜", "💖", "💗"]
 RAINBOW = ["🔴", "🟠", "🟡", "🟢", "🔵", "🟣"]
 
 
 def heart_frames():
-    return ["\n".join(row.replace("♥", c) for row in HEART_SHAPE)
-            for c in ["❤️", "🧡", "💛", "💚", "💙", "💜", "💗", "💖"]]
+    """Big heart made of small multicoloured hearts: shimmer, fade, done."""
+    frames = []
+    for k in range(8):  # colour shimmer
+        rows = []
+        for row in BIG_HEART:
+            out, i = [], 0
+            for ch in row:
+                if ch == "♥":
+                    out.append(HEART_COLORS[(i + k) % len(HEART_COLORS)])
+                    i += 1
+                else:
+                    out.append(" ")
+            rows.append("".join(out))
+        frames.append("\n".join(rows))
+    for k in range(1, 5):  # the little hearts run out
+        rows = []
+        for row in BIG_HEART:
+            out = []
+            for ch in row:
+                if ch == "♥":
+                    out.append("🤍" if random.random() < k / 5.0 else random.choice(HEART_COLORS))
+                else:
+                    out.append(" ")
+            rows.append("".join(out))
+        frames.append("\n".join(rows))
+    frames.append("💖")
+    return frames
 
 
 def fire_frames():

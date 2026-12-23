@@ -167,7 +167,12 @@ def test_tools():
     assert bot.clamp_count("7") == 7
     assert bot.clamp_count("abc") == 5
     # animations
-    assert bot.heart_frames()[0].count("❤️") > 5
+    hf = bot.heart_frames()
+    assert len(hf) >= 12 and hf[-1] == "💖"
+    first = hf[0].splitlines()
+    # 10 rows x 13 cells (an emoji cell can be 1-2 code points)
+    assert len(first) == 10 and all(13 <= len(r) <= 26 for r in first)
+    assert sum(first, "").count("❤️") > 3
     rf = bot.rainbow_frames("привет")
     assert rf and "🔴п" in rf[0] and "🔵" in rf[1]
     # mat filter
