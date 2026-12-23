@@ -397,6 +397,13 @@ def test_co_devs():
     bot.DEV_ID = None
 
 
+def test_secretary_instruction():
+    bot.BOT_USERNAME = "MySuperGame2026_bot"
+    t = bot.secretary_text()
+    assert "@MySuperGame2026_bot" in t and "Автоматизация чатов" in t
+    assert "Secretary Mode" in t
+
+
 def test_connect_group():
     bot.DEV_ID = 1
     bot.handle_message({"message_id": 1,
@@ -497,6 +504,7 @@ if __name__ == "__main__":
     test_co_devs(); print("co-developers OK")
     test_clear_chat(); print("clear chat OK")
     test_connect_group(); print("connect to group OK")
+    test_secretary_instruction(); print("secretary instruction OK")
     test_antimute_and_animations(); print("antimute + animations OK")
     test_duel(); print("duel OK")
     print("ALL OK")

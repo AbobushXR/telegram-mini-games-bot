@@ -1284,6 +1284,23 @@ def start_game(sess):
 
 # ---------------------------------------------------------------- commands
 
+def secretary_text():
+    uname = BOT_USERNAME or "MySuperGame2026_bot"
+    return (
+        "<b>🤖 Как использовать бота в переписках</b>\n\n"
+        "1. В Telegram открой Настройки → Аккаунт → <b>Автоматизация чатов</b>\n"
+        "2. Нажми <b>Добавить бота</b> и введи <b>@%s</b>\n"
+        "3. Разреши доступ к нужным чатам (все личные или только выбранные)\n"
+        "4. Готово: в этих чатах работают команды бота\n\n"
+        "<b>Что умеет в переписках:</b>\n"
+        "/ping /id /coin /dice /roll /8ball /choose /rps\n"
+        "/anim /type /heart /rainbow /backrooms /hack /magic /walk\n"
+        "/mat on|off /matnice on|off /mute /unmute /muted\n\n"
+        "⚠️ Если бота нельзя добавить: в BotFather должен быть включён <b>Secretary Mode</b>.\n"
+        "Бот отвечает владельцу аккаунта и на команды вида /ping@%s, чужие чаты не читает."
+    ) % (uname, uname)
+
+
 HELP_TEXT = (
     "<b>🎮 Мини-игры</b>\n\n"
     "🌀 <b>/maze</b> — лабиринт-гонка\n"
@@ -1294,7 +1311,8 @@ HELP_TEXT = (
     "🕹 <b>/ascii3d</b> — 3D Тоннель\n"
     "🏎 <b>/race</b> — 3D Гонка\n"
     "👁 <b>/maze3d</b> — 3D Лабиринт\n\n"
-    "🛠 <b>/tools</b> — инструменты чата: мут, супер-мут, бан, закреп, анимированный текст\n\n"
+    "🛠 <b>/tools</b> — инструменты чата: мут, супер-мут, бан, закреп, анимированный текст\n"
+    "🤖 <b>/secretary</b> — как подключить бота к своим перепискам\n\n"
     "<b>Как играть в группе:</b>\n"
     "1) Добавь бота в группу и сделай его <b>админом</b> (или открой ему все сообщения в @BotFather → /setprivacy → Disable)\n"
     "2) Напиши /games, выбери игру\n"
@@ -1387,6 +1405,7 @@ def tools_keyboard():
         [btn("ℹ️ Мой ID", "tool:id"), btn("🏓 Пинг", "tool:ping"), btn("⏱ Аптайм", "tool:uptime")],
         [btn("🧹 Антиспам вкл/выкл", "tool:antispam"), btn("🤬 Мат вкл/выкл", "tool:mat")],
         [btn("🧹 Очистить чат", "tool:clear")],
+        [btn("🤖 Подключить в переписках", "tool:secretary")],
         [btn("📜 Все команды", "allcmds")],
     ])
 
@@ -2103,6 +2122,9 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
     """Chat management + effects. Returns True if the command was handled."""
     if cmd in ("tools", "manage"):
         send_message(chat_id, TOOLS_TEXT, kb([[btn("📜 Все команды", "allcmds")]]))
+        return True
+    if cmd in ("secretary", "automation"):
+        send_message(chat_id, secretary_text())
         return True
     if cmd in ("commands", "cmds"):
         send_message(chat_id, ALL_COMMANDS_TEXT)
@@ -2850,6 +2872,9 @@ def handle_callback(cq):
             answer_callback(cb_id)
             n = clear_chat(chat_id)
             send_message(chat_id, "🧹 Удалено сообщений: %d\nМеню вернуть: /games" % n)
+        elif tcmd == "secretary":
+            answer_callback(cb_id)
+            send_message(chat_id, secretary_text())
         else:
             reply = fun_command(tcmd, "", "")
             answer_callback(cb_id)
