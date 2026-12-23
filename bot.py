@@ -1826,9 +1826,11 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
         send_message(chat_id, "💣 Спамлю %d раз. Стоп: /spamstop" % n)
         return True
     if cmd in ("antimuteme", "countermute"):
-        # anyone can clear a mute on themselves and stay protected
+        # anyone can clear a mute on themselves
         if is_private:
-            send_message(chat_id, "🛠 Это для групп: в личке ограничения не ставят.")
+            had = muted.pop((chat_id, uid), None)
+            save_muted()
+            send_message(chat_id, "🛡 Мут снят." if had else "🛡 Ты и так не в муте.")
             return True
         if arg.lower() in ("off", "выкл"):
             (antimute.get(chat_id) or set()).discard(uid)
@@ -2030,18 +2032,18 @@ def handle_message(msg):
     name = user.get("first_name") or "Игрок"
     if uid and not user.get("is_bot"):
         touch_stats(uid)
+    text = (msg.get("text") or "").strip()
+    counter_mute = text.lower().startswith(("/antimuteme", "/countermute"))
 
-    # super-mute: everything from a muted user is deleted
+    # super-mute: everything from a muted user is deleted (counter-mute still gets through)
     until = muted.get((chat_id, uid))
-    if until:
+    if until and not counter_mute:
         if time.time() >= until:
             muted.pop((chat_id, uid), None)
             save_muted()
         else:
             api_call("deleteMessage", {"chat_id": chat_id, "message_id": msg.get("message_id")})
             return
-
-    text = (msg.get("text") or "").strip()
     if not user.get("is_bot") and not text.startswith("/"):
         if antispam_check(msg, chat_id, uid, name, text):
             return
@@ -2443,10 +2445,12 @@ def handle_business_message(msg):
     user = msg.get("from") or {}
     uid = user.get("id", 0)
     owner = business_owner(conn)
+    counter_mute = text.lower().startswith(("/antimuteme", "/countermute"))
 
     # mute in private chats = auto-delete: the restricted person's messages vanish
+    # (the counter-mute command itself is always let through)
     until = muted.get((chat_id, uid))
-    if until:
+    if until and not counter_mute:
         if time.time() >= until:
             muted.pop((chat_id, uid), None)
             save_muted()
@@ -2459,7 +2463,7 @@ def handle_business_message(msg):
         return
     parts = text.split()
     addressed = "@" in parts[0]
-    if owner is not None and uid != owner and not addressed:
+    if owner is not None and uid != owner and not addressed and not counter_mute:
         return
     if uid and not user.get("is_bot"):
         touch_stats(uid)
@@ -2470,6 +2474,11 @@ def handle_business_message(msg):
         return
     if cmd == "id":
         send_message(chat_id, "Чат: <code>%s</code>\nТы: <code>%s</code>" % (chat_id, uid), business=conn)
+        return
+    if cmd in ("antimuteme", "countermute"):
+        had = muted.pop((chat_id, uid), None)
+        save_muted()
+        send_message(chat_id, "🛡 Мут снят." if had else "🛡 Ты и так не в муте.", business=conn)
         return
     if cmd in ("mute", "unmute", "muted"):
         if owner is not None and uid != owner:
