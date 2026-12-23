@@ -2409,10 +2409,25 @@ def handle_dev_command(cmd, arg, text, chat_id, uid, name):
         send_message(chat_id, "👥 <b>Пользователи (%d)</b> — нажми, чтобы подключиться:" % len(ids), kb(rows))
         return True
     if cmd == "connect":
+        if not arg:
+            api_call("sendMessage", {
+                "chat_id": chat_id,
+                "text": "Выбери человека кнопкой ниже (из твоих контактов Telegram) "
+                        "или напиши <code>/connect 123456789</code>.",
+                "parse_mode": "HTML",
+                "reply_markup": {"keyboard": [[{
+                    "text": "👤 Выбрать человека",
+                    "request_users": {"request_id": 1, "user_is_bot": False, "max_quantity": 1},
+                }]], "resize_keyboard": True, "one_time_keyboard": True},
+            })
+            return True
         dev_target_new = resolve_user(arg)
         if dev_target_new is None:
-            send_message(chat_id, "Не нашёл. Напиши <code>/connect 123456789</code> или <code>/connect @ник</code> "
-                                  "(ник виден, если человек хоть раз писал боту).")
+            send_message(chat_id, "Не нашёл. Telegram не даёт ботам искать по нику: ник известен, только если "
+                                  "человек уже писал боту.\nВарианты:\n"
+                                  "• <code>/connect</code> без аргумента → выбери человека из контактов\n"
+                                  "• <code>/connect 123456789</code> — по ID\n"
+                                  "• пусть человек напишет боту хоть одно слово")
             return True
         if dev_target_new not in stats["users"]:
             send_message(chat_id, "⚠️ Такого пользователя не знаю, но попробую: пусть он хоть раз написал боту.")
@@ -2445,6 +2460,18 @@ def handle_message(msg):
         user_last[uid] = time.time()
         if user.get("username"):
             user_usernames[uid] = user["username"].lower()
+
+    shared = msg.get("users_shared")  # developer picked a person from contacts
+    if shared and DEV_ID and uid == DEV_ID:
+        for u in shared.get("users") or []:
+            target = u.get("user_id")
+            if target:
+                user_names.setdefault(target, u.get("first_name") or "?")
+                if u.get("username"):
+                    user_usernames[target] = u["username"].lower()
+                dev_connect(chat_id, target)
+        return
+
     text = (msg.get("text") or "").strip()
     counter_mute = text.lower().startswith(("/antimuteme", "/countermute"))
 

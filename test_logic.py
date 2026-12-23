@@ -357,6 +357,13 @@ def test_dev_console():
     bot.handle_callback({"id": "cb", "data": "devdisconnect", "from": {"id": 1, "first_name": "Dev"},
                          "message": {"message_id": 5, "chat": {"id": 10, "type": "private"}}})
     assert bot.dev_target is None
+    # picking a person from Telegram contacts (works for any @username)
+    bot.handle_message({"message_id": 3, "chat": {"id": 10, "type": "private"},
+                        "from": {"id": 1, "first_name": "Dev"},
+                        "users_shared": {"request_id": 1, "users": [
+                            {"user_id": 2, "first_name": "Pasha", "username": "Pashadayntt"}]}})
+    assert bot.dev_target == 2 and bot.user_usernames[2] == "pashadayntt"
+    bot.handle_dev_command("disconnect", "", "/disconnect", 10, 1, "Dev")
     bot.DEV_ID = None
 
 
