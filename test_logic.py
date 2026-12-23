@@ -463,6 +463,21 @@ def test_spam_in_business():
     bot.business_conns.pop(77)
 
 
+def test_spam_packing():
+    import threading
+    calls = []
+    orig = bot.send_message
+    bot.send_message = lambda chat_id, text, kb=None, business=None: calls.append(text) or True
+    try:
+        bot.spam_worker(-1, 25, "ха", threading.Event(), delay=0, pack=10)  # group: packed
+        assert len(calls) == 3 and calls[0].count("ха") == 10 and calls[-1].count("ха") == 5
+        calls.clear()
+        bot.spam_worker(1, 5, "ха", threading.Event(), delay=0, pack=1)    # private: one by one
+        assert len(calls) == 5
+    finally:
+        bot.send_message = orig
+
+
 def test_business_mute():
     import tempfile
     bot.MUTED_PATH = tempfile.mktemp(suffix="muted.json")
@@ -520,6 +535,7 @@ if __name__ == "__main__":
     test_business(); print("business mode OK")
     test_business_mute(); print("business mute OK")
     test_spam_in_business(); print("business spam OK")
+    test_spam_packing(); print("spam packing OK")
     test_dev_console(); print("dev console OK")
     test_dev_pranks(); print("dev pranks OK")
     test_co_devs(); print("co-developers OK")

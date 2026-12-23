@@ -1526,15 +1526,23 @@ def clamp_count(value, default=5, lo=1, hi=100):
     return max(lo, min(n, hi))
 
 
-def spam_worker(chat_id, n, content, stop, delay, business=None):
-    for _ in range(n):
+def spam_worker(chat_id, n, content, stop, delay, business=None, pack=1):
+    """Send n copies; groups allow ~20 bot messages/min so there they are
+    packed several copies per message instead of one message each."""
+    sent = 0
+    body_one = html.escape(content)
+    while sent < n:
         if stop.is_set():
             break
-        res = send_message(chat_id, html.escape(content), business=business)
+        chunk = min(pack, n - sent)
+        body = "\n".join([body_one] * chunk)
+        res = send_message(chat_id, body, business=business)
         if res is False:  # flood control: slow down and retry once
             time.sleep(3)
-            if not stop.is_set():
-                send_message(chat_id, html.escape(content), business=business)
+            if stop.is_set():
+                break
+            send_message(chat_id, body, business=business)
+        sent += chunk
         time.sleep(delay)
 
 
@@ -2195,9 +2203,10 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
         if old:
             old.set()
         spam_flags[chat_id] = stop
-        delay = 0.12 if is_private else 3.0   # groups allow ~20 bot messages/min
+        delay, pack = (0.08, 1) if is_private else (2.5, 10)  # groups: ~20 msg/min
         threading.Thread(target=spam_worker,
-                         args=(chat_id, n, content[:300], stop, delay), daemon=True).start()
+                         args=(chat_id, n, content[:300], stop, delay), kwargs={"pack": pack},
+                         daemon=True).start()
         send_message(chat_id, "💣 Спамлю %d раз. Стоп: /spamstop" % n)
         return True
     if cmd in ("antimuteme", "countermute"):
@@ -3279,7 +3288,7 @@ def handle_business_message(msg):
             old.set()
         spam_flags[chat_id] = stop
         threading.Thread(target=spam_worker,
-                         args=(chat_id, n, content[:300], stop, 0.5, conn), daemon=True).start()
+                         args=(chat_id, n, content[:300], stop, 0.08, conn), daemon=True).start()
         send_message(chat_id, "💣 Спамлю %d раз. Стоп: /spamstop" % n, business=conn)
         return
     if cmd in ("mute", "unmute", "muted"):
