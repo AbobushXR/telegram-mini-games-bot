@@ -189,6 +189,9 @@ def test_tools():
     mid = indents.index(max(indents))
     assert indents[mid + 1] < max(indents)                 # ...then left
     assert wf[-1] == "Привет"
+    br = bot.backrooms_frames("Я в бекрумсе")
+    assert all("🟨" in f and "🟫" in f for f in br[:-1])
+    assert "Я в бекрумсе" in br[0] and br[-1] == "🚪 Я в бекрумсе"
     assert bot.text_effect("nope", "x") is None
     # button menus cover the same actions as the commands
     fx = [b["callback_data"] for row in bot.effects_keyboard()["inline_keyboard"] for b in row]

@@ -1280,7 +1280,7 @@ ALL_COMMANDS_TEXT = (
     "/spam 5 текст (1–100) /spamstop\n\n"
     "<b>✨ Эффекты:</b>\n"
     "/anim /type /heart /rainbow /hack /magic /loading\n"
-    "/wave /spoiler /magnet /pacman /roulette /weather /glitch /typo /selfdestruct /walk /3dwalk\n"
+    "/wave /spoiler /magnet /pacman /roulette /weather /glitch /typo /selfdestruct /walk /3dwalk /backrooms\n"
     "/fire /matrix /rocket /spinner\n\n"
     "<b>🎲 Развлечения:</b>\n"
     "/coin /dice /roll 100 /8ball вопрос\n"
@@ -1368,6 +1368,7 @@ TOOLS_TEXT = (
     "<code>/pacman текст</code> <code>/roulette текст</code> <code>/weather текст</code>\n"
     "<code>/glitch текст</code> <code>/typo текст</code> <code>/selfdestruct текст</code>\n"
     "<code>/walk текст</code> / <code>/3dwalk текст</code> — прогулка туда-сюда\n"
+    "<code>/backrooms текст</code> — прогулка в бэкрумсе\n"
     "<code>/type текст</code> — анимация печатания\n"
     "<code>/heart</code> — разноцветное сердце\n"
     "<code>/rainbow текст</code> — радужный текст\n\n"
@@ -1785,8 +1786,27 @@ def walk_frames(text, span=8):
     return frames
 
 
+def backrooms_frames(text):
+    """Yellow hallway with a flickering lamp; the walker paces right-left-right."""
+    seq = list(range(0, 6)) + list(range(6, -1, -1)) + list(range(0, 4))
+    frames = []
+    for i, off in enumerate(seq):
+        step = "🚶" if i % 2 else "🏃"
+        lamp = "💡" if i % 3 else "⬜"   # light flickers
+        frames.append("\n".join([
+            "🟨🟨🟨🟨%s🟨🟨🟨🟨" % lamp,
+            "🟨",
+            "🟨%s%s %s" % (" " * off, step, html.escape(text)),
+            "🟨",
+            "🟫🟫🟫🟫🟫🟫🟫🟫🟫",
+        ]))
+    frames.append("🚪 " + html.escape(text))
+    return frames
+
+
 TEXT_EFFECTS = ("hack", "magic", "loading", "wave", "spoiler", "magnet", "pacman",
-                "roulette", "weather", "glitch", "typo", "selfdestruct", "walk", "3dwalk")
+                "roulette", "weather", "glitch", "typo", "selfdestruct", "walk", "3dwalk",
+                "backrooms")
 
 
 def text_effect(cmd, content):
@@ -1797,7 +1817,7 @@ def text_effect(cmd, content):
              "pacman": (pacman_frames, 0.5), "roulette": (roulette_frames, 0.4),
              "weather": (weather_frames, 0.8), "glitch": (glitch_frames, 0.5),
              "typo": (typo_frames, 0.4), "walk": (walk_frames, 0.4),
-             "3dwalk": (walk_frames, 0.4)}
+             "3dwalk": (walk_frames, 0.4), "backrooms": (backrooms_frames, 0.5)}
     if cmd == "selfdestruct":
         return selfdestruct_frames(content), 1.0, True
     if cmd in table:
@@ -2748,7 +2768,7 @@ BUSINESS_HELP = (
     "/joke /fact /quote /slot /rate текст /love Аня Боря /split A B C D\n"
     "/calc 2+2 /password 16 /uuid /sha256 текст /base64 текст\n"
     "/anim /type /heart /rainbow /hack /magic /loading\n"
-    "/wave /spoiler /magnet /pacman /roulette /weather /glitch /typo /selfdestruct /walk /3dwalk\n"
+    "/wave /spoiler /magnet /pacman /roulette /weather /glitch /typo /selfdestruct /walk /3dwalk /backrooms\n"
     "/fire /matrix /rocket /spinner\n\n"
     "<b>🛡 Модерация в чатах:</b>\n"
     "/mute 10 — ответь на сообщение: его сообщения удаляются\n"
