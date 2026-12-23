@@ -1502,10 +1502,10 @@ def play_animation(chat_id, text, business=None):
 
 
 def typing_frames(text, max_frames=12):
-    """Typewriter effect: growing prefix of the text + a cursor."""
+    """Typewriter effect: growing prefix of the text + a block cursor ▒."""
     n = len(text)
     step = max(1, n // max_frames)
-    frames = [html.escape(text[:i]) + "▌" for i in range(step, n, step)]
+    frames = [html.escape(text[:i]) + "▒" for i in range(step, n, step)]
     frames.append(html.escape(text))
     return frames
 
