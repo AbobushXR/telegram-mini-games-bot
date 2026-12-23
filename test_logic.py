@@ -270,15 +270,15 @@ def test_antimute_and_animations():
     bot.handle_chat_member({"chat": {"id": -99},
                             "new_chat_member": {"status": "restricted", "can_send_messages": False,
                                                 "user": {"id": 6, "first_name": "Eve"}}})
-    # /antimuteme: anyone can lift a mute on themselves
+    # /antimuteme is not available in groups
     bot.muted[(-98, 42)] = time.time() + 600
     bot.handle_tool_command("antimuteme", "", "/antimuteme",
                             {"chat": {"id": -98}, "from": {"id": 42, "first_name": "Me"}},
                             -98, 42, "Me", False)
-    assert 42 in (bot.antimute.get(-98) or set())
-    assert (-98, 42) not in bot.muted
-    bot.antimute.pop(-98)
-    # counter-mute also works in private chats (e.g. via chat automation)
+    assert 42 not in (bot.antimute.get(-98) or set())
+    assert (-98, 42) in bot.muted
+    bot.muted.pop((-98, 42))
+    # counter-mute works in private chats (e.g. via chat automation)
     bot.muted[(500, 7)] = time.time() + 600
     bot.handle_tool_command("antimuteme", "", "/antimuteme",
                             {"chat": {"id": 500, "type": "private"}, "from": {"id": 7}},
