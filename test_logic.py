@@ -174,6 +174,12 @@ def test_tools():
     assert len(first) == 10 and all(11 <= len(r) <= 22 for r in first)
     assert "".join(first).count("❤️") == 70   # clear pixel-heart shape
     assert "🤍" in first[0]
+    hk = bot.hack_frames("Привет")
+    assert hk[-1] == "Привет" and any(ch in hk[0] for ch in bot.GLITCH_CHARS)
+    ld = bot.loading_frames("Готово")
+    assert "100%" in ld[-2] and ld[-1] == "Готово"
+    mg = bot.magic_frames("Привет")
+    assert mg[-1] == "Привет" and any("❤️" in f for f in mg)
     rf = bot.rainbow_frames("привет")
     assert rf and "🔴п" in rf[0] and "🔵" in rf[1]
     # mat filter

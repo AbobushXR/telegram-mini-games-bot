@@ -1276,7 +1276,7 @@ ALL_COMMANDS_TEXT = (
     "<b>💣 Спам:</b>\n"
     "/spam 5 текст (1–100) /spamstop\n\n"
     "<b>✨ Эффекты:</b>\n"
-    "/anim текст /type текст /heart /rainbow текст\n"
+    "/anim /type /heart /rainbow /hack /magic /loading\n"
     "/fire /matrix /rocket /spinner\n\n"
     "<b>🎲 Развлечения:</b>\n"
     "/coin /dice /roll 100 /8ball вопрос\n"
@@ -1326,6 +1326,9 @@ TOOLS_TEXT = (
     "<code>/slow 10</code> / <code>/slow off</code> — медленный режим группы\n\n"
     "<b>✨ Эффекты:</b>\n"
     "<code>/anim текст</code> — анимированный текст\n"
+    "<code>/hack текст</code> — «взлом»: символы превращаются в текст\n"
+    "<code>/magic текст</code> — магия из сердца\n"
+    "<code>/loading текст</code> — загрузка с прогресс-баром\n"
     "<code>/type текст</code> — анимация печатания\n"
     "<code>/heart</code> — разноцветное сердце\n"
     "<code>/rainbow текст</code> — радужный текст\n\n"
@@ -1583,6 +1586,66 @@ def spinner_frames():
 
 ANIMATIONS = {"heart": heart_frames, "fire": fire_frames, "matrix": matrix_frames,
               "rocket": rocket_frames, "spinner": spinner_frames}
+
+GLITCH_CHARS = "#$@%&*!?<>01"
+
+
+def hack_frames(text, max_frames=10):
+    """Random symbols resolve into the text, left to right."""
+    n = len(text)
+    steps = min(max_frames, max(3, n))
+    frames = []
+    for k in range(steps):
+        revealed = int(n * (k + 1) / steps)
+        out = []
+        for i, ch in enumerate(text):
+            if ch == " ":
+                out.append(" ")
+            elif i < revealed:
+                out.append(html.escape(ch))
+            else:
+                out.append(random.choice(GLITCH_CHARS))
+        frames.append("".join(out))
+    frames.append(html.escape(text))
+    return frames
+
+
+def loading_frames(text, bars=10):
+    frames = []
+    for k in range(bars + 1):
+        filled = "■" * k + "□" * (bars - k)
+        frames.append("[%s] %d%%" % (filled, int(k / bars * 100)))
+    frames.append(html.escape(text))
+    return frames
+
+
+def magic_frames(text):
+    heart = [
+        "🤍🤍❤️❤️🤍🤍🤍❤️❤️🤍🤍",
+        "🤍❤️❤️❤️❤️🤍❤️❤️❤️❤️🤍",
+        "❤️❤️❤️❤️❤️❤️❤️❤️❤️❤️❤️",
+        "🤍❤️❤️❤️❤️❤️❤️❤️❤️❤️🤍",
+        "🤍🤍❤️❤️❤️❤️❤️❤️❤️🤍🤍",
+        "🤍🤍🤍❤️❤️❤️❤️❤️🤍🤍🤍",
+        "🤍🤍🤍🤍❤️❤️❤️🤍🤍🤍🤍",
+        "🤍🤍🤍🤍🤍❤️🤍🤍🤍🤍🤍",
+    ]
+    return ["✨",
+            "\n".join(heart),
+            "\n".join(heart[:4]) + "\n✨✨✨",
+            "✨ " + html.escape(text) + " ✨",
+            html.escape(text)]
+
+
+def text_effect(cmd, content):
+    """Frames + delay for /hack, /magic, /loading (None if not one of them)."""
+    if cmd == "hack":
+        return hack_frames(content), 0.6
+    if cmd == "magic":
+        return magic_frames(content), 0.8
+    if cmd == "loading":
+        return loading_frames(content), 0.35
+    return None
 
 
 def rainbow_frames(text, max_frames=6):
@@ -1957,6 +2020,14 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
         return True
     if cmd in ANIMATIONS:
         threading.Thread(target=play_frames, args=(chat_id, ANIMATIONS[cmd]()), daemon=True).start()
+        return True
+    if cmd in ("hack", "magic", "loading"):
+        content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        if not content:
+            send_message(chat_id, "Напиши так: <code>/%s текст</code>" % cmd)
+        else:
+            frames, delay = text_effect(cmd, content[:80])
+            threading.Thread(target=play_frames, args=(chat_id, frames, delay), daemon=True).start()
         return True
     if cmd == "rainbow":
         content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
@@ -2409,7 +2480,7 @@ BUSINESS_HELP = (
     "/choose a | b | c /rps камень /reverse текст\n"
     "/joke /fact /quote /slot /rate текст /love Аня Боря /split A B C D\n"
     "/calc 2+2 /password 16 /uuid /sha256 текст /base64 текст\n"
-    "/anim текст /type текст /heart /rainbow текст\n"
+    "/anim /type /heart /rainbow /hack /magic /loading\n"
     "/fire /matrix /rocket /spinner\n\n"
     "<b>🛡 Модерация в чатах:</b>\n"
     "/mute 10 — ответь на сообщение: его сообщения удаляются\n"
@@ -2538,7 +2609,7 @@ def handle_business_message(msg):
             save_muted()
             send_message(chat_id, "🔊 Мут снят.", business=conn)
         return
-    if cmd in ("anim", "type", "typing", "rainbow") or cmd in ANIMATIONS:
+    if cmd in ("anim", "type", "typing", "rainbow", "hack", "magic", "loading") or cmd in ANIMATIONS:
         content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
         if cmd in ANIMATIONS:
             threading.Thread(target=play_frames,
@@ -2550,6 +2621,11 @@ def handle_business_message(msg):
         if cmd == "rainbow":
             threading.Thread(target=play_frames,
                              args=(chat_id, rainbow_frames(content), 0.5, conn), daemon=True).start()
+            return
+        eff = text_effect(cmd, content[:80])
+        if eff:
+            threading.Thread(target=play_frames,
+                             args=(chat_id, eff[0], eff[1], conn), daemon=True).start()
             return
         worker = play_animation if cmd == "anim" else play_typing
         threading.Thread(target=worker, args=(chat_id, content[:120], conn), daemon=True).start()
