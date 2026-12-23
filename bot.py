@@ -212,6 +212,33 @@ def api_call(method, payload=None, timeout=35):
     return _api_client.call(method, payload)
 
 
+recent_ids = {}           # chat_id -> recent message ids (for /clear)
+
+
+def record_id(chat_id, mid):
+    if not mid:
+        return
+    lst = recent_ids.setdefault(chat_id, [])
+    lst.append(mid)
+    del lst[:-200]
+
+
+def clear_chat(chat_id, business=None):
+    """Delete the bot's recent messages (and the user's commands) in this chat."""
+    ids = list(reversed(recent_ids.get(chat_id, [])[-60:]))
+    deleted = 0
+    if business and ids:
+        if api_call("deleteBusinessMessages",
+                    {"business_connection_id": business, "message_ids": ids}):
+            deleted = len(ids)
+    else:
+        for mid in ids:
+            if api_call("deleteMessage", {"chat_id": chat_id, "message_id": mid}):
+                deleted += 1
+    recent_ids[chat_id] = []
+    return deleted
+
+
 def send_message(chat_id, text, kb=None, business=None):
     payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML",
                "disable_web_page_preview": True}
@@ -219,7 +246,10 @@ def send_message(chat_id, text, kb=None, business=None):
         payload["reply_markup"] = kb
     if business:  # replying on behalf of a business account (chat automation)
         payload["business_connection_id"] = business
-    return api_call("sendMessage", payload)
+    res = api_call("sendMessage", payload)
+    if res and res.get("message_id"):
+        record_id(chat_id, res["message_id"])
+    return res
 
 
 def edit_message(chat_id, msg_id, text, kb=None, business=None):
@@ -1354,6 +1384,7 @@ def tools_keyboard():
     return kb([
         [btn("ℹ️ Мой ID", "tool:id"), btn("🏓 Пинг", "tool:ping"), btn("⏱ Аптайм", "tool:uptime")],
         [btn("🧹 Антиспам вкл/выкл", "tool:antispam"), btn("🤬 Мат вкл/выкл", "tool:mat")],
+        [btn("🧹 Очистить чат", "tool:clear")],
         [btn("📜 Все команды", "allcmds")],
     ])
 
@@ -2268,6 +2299,13 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
         if pending_effects.pop((chat_id, uid), None):
             send_message(chat_id, "Ок, отменил.")
         return True
+    if cmd == "clear":
+        if not is_private:
+            send_message(chat_id, "🛠 Очистка чата есть в личке с ботом.")
+            return True
+        n = clear_chat(chat_id)
+        send_message(chat_id, "🧹 Удалено сообщений: %d" % n)
+        return True
     if cmd in TEXT_EFFECTS:
         content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
         if not content:
@@ -2534,6 +2572,7 @@ def handle_message(msg):
     user = msg.get("from", {})
     uid = user.get("id", 0)
     name = user.get("first_name") or "Игрок"
+    record_id(chat_id, msg.get("message_id"))
     if uid and not user.get("is_bot"):
         touch_stats(uid)
         user_names[uid] = name
@@ -2781,6 +2820,10 @@ def handle_callback(cq):
             answer_callback(cb_id)
             send_message(chat_id, "Чат: <code>%s</code>\nТы: <code>%s</code> (%s)" %
                          (chat_id, uid, html.escape(name)))
+        elif tcmd == "clear":
+            answer_callback(cb_id)
+            n = clear_chat(chat_id)
+            send_message(chat_id, "🧹 Удалено сообщений: %d\nМеню вернуть: /games" % n)
         else:
             reply = fun_command(tcmd, "", "")
             answer_callback(cb_id)

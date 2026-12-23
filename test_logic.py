@@ -397,6 +397,16 @@ def test_co_devs():
     bot.DEV_ID = None
 
 
+def test_clear_chat():
+    bot.recent_ids.clear()
+    for i in range(250):
+        bot.record_id(11, i)
+    assert len(bot.recent_ids[11]) == 200          # capped
+    bot.recent_ids[10] = [1, 2, 3]
+    bot.clear_chat(10)                              # no API in tests: nothing really deleted
+    assert bot.recent_ids[10] == []
+
+
 def test_business_mute():
     import tempfile
     bot.MUTED_PATH = tempfile.mktemp(suffix="muted.json")
@@ -456,6 +466,7 @@ if __name__ == "__main__":
     test_dev_console(); print("dev console OK")
     test_dev_pranks(); print("dev pranks OK")
     test_co_devs(); print("co-developers OK")
+    test_clear_chat(); print("clear chat OK")
     test_antimute_and_animations(); print("antimute + animations OK")
     test_duel(); print("duel OK")
     print("ALL OK")
