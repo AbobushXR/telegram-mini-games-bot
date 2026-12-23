@@ -55,6 +55,7 @@ mat_filter = {}           # chat_id -> True when bad words are deleted
 mat_warned = {}           # (chat_id, user_id) -> ts of last warning
 antimute = {}             # chat_id -> set(user_ids) that get auto-unmuted
 spam_flags = {}           # chat_id -> threading.Event to stop a running /spam
+pending_effects = {}      # (chat_id, user_id) -> (effect cmd, ts): waiting for the text
 business_conns = {}       # user_id -> business connection id (chat automation)
 lock = threading.Lock()   # guards sessions + edits
 START_TS = time.time()
@@ -1288,7 +1289,9 @@ ALL_COMMANDS_TEXT = (
     "/base64 текст /unbase64 ...\n"
     "/poll Вопрос | a | b /remind 5 купить хлеб /countdown 3\n\n"
     "<b>ℹ️ Инфо:</b>\n"
-    "/id /ping /uptime /tools /commands /help\n\n"
+    "/id /ping /uptime /tools /commands /help\n"
+    "/cancel — отменить ожидание текста для эффекта\n\n"
+    "💡 Всё то же есть кнопками: /games → «Эффекты», «Развлечения», «Инструменты».\n\n"
     "🌐 Сайт со счётчиком: https://mysupergame2026-bot.onrender.com"
 )
 
@@ -1303,8 +1306,36 @@ def menu_keyboard():
         [btn("── 3D игры ──", "noop")],
         [btn("🕹 3D Тоннель", "game:tunnel"), btn("🏎 3D Гонка", "game:race")],
         [btn("👁 3D Лабиринт", "game:maze3d")],
+        [btn("✨ Эффекты", "effectsmenu"), btn("🎲 Развлечения", "funmenu")],
         [btn("👥 Дуэль с другом в личке (1 на 1)", "duelmenu")],
         [btn("🛠 Инструменты чата", "toolsmenu"), btn("📜 Все команды", "allcmds")],
+    ])
+
+
+def effects_keyboard():
+    return kb([
+        [btn("❤️ Сердце", "fx:heart"), btn("🔥 Огонь", "fx:fire"), btn("🔢 Матрица", "fx:matrix")],
+        [btn("🚀 Ракета", "fx:rocket"), btn("⏳ Спиннер", "fx:spinner")],
+        [btn("✨ Анимация", "fxp:anim"), btn("🖨 Печать", "fxp:type"), btn("💥 Взлом", "fxp:hack")],
+        [btn("🌈 Радуга", "fxp:rainbow"), btn("🎰 Рулетка", "fxp:roulette"), btn("💣 Бум", "fxp:selfdestruct")],
+        [btn("◀️ В меню", "menu")],
+    ])
+
+
+def fun_keyboard():
+    return kb([
+        [btn("🪙 Монетка", "fun:coin"), btn("🎲 Кубик", "fun:dice"), btn("🎯 1–100", "fun:roll")],
+        [btn("🎰 Слот", "fun:slot"), btn("😂 Шутка", "fun:joke"), btn("🧠 Факт", "fun:fact")],
+        [btn("💬 Цитата", "fun:quote"), btn("🏓 Пинг", "fun:ping")],
+        [btn("◀️ В меню", "menu")],
+    ])
+
+
+def tools_keyboard():
+    return kb([
+        [btn("ℹ️ Мой ID", "tool:id"), btn("🏓 Пинг", "tool:ping"), btn("⏱ Аптайм", "tool:uptime")],
+        [btn("🧹 Антиспам вкл/выкл", "tool:antispam"), btn("🤬 Мат вкл/выкл", "tool:mat")],
+        [btn("📜 Все команды", "allcmds")],
     ])
 
 
@@ -1769,6 +1800,32 @@ def play_frames(chat_id, frames, delay=0.8, business=None, final_delete=False):
             delete_message(chat_id, mid)
 
 
+def take_pending_effect(chat_id, uid):
+    item = pending_effects.pop((chat_id, uid), None)
+    if not item:
+        return None
+    eff, ts = item
+    return eff if time.time() - ts < 120 else None
+
+
+def run_effect(chat_id, cmd, content, business=None):
+    """Run any text effect by name (used by commands, buttons and pending text)."""
+    if cmd == "anim":
+        threading.Thread(target=play_animation, args=(chat_id, content, business), daemon=True).start()
+        return
+    if cmd in ("type", "typing"):
+        threading.Thread(target=play_typing, args=(chat_id, content, business), daemon=True).start()
+        return
+    if cmd == "rainbow":
+        threading.Thread(target=play_frames,
+                         args=(chat_id, rainbow_frames(content), 0.5, business), daemon=True).start()
+        return
+    eff = text_effect(cmd, content)
+    if eff:
+        threading.Thread(target=play_frames, args=(chat_id, eff[0], eff[1], business),
+                         kwargs={"final_delete": eff[2]}, daemon=True).start()
+
+
 def play_countdown(chat_id, n):
     res = send_message(chat_id, "⏳ <b>%d</b>" % n)
     if not res or not res.get("message_id"):
@@ -2121,14 +2178,16 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
     if cmd in ANIMATIONS:
         threading.Thread(target=play_frames, args=(chat_id, ANIMATIONS[cmd]()), daemon=True).start()
         return True
+    if cmd == "cancel":
+        if pending_effects.pop((chat_id, uid), None):
+            send_message(chat_id, "Ок, отменил.")
+        return True
     if cmd in TEXT_EFFECTS:
         content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
         if not content:
             send_message(chat_id, "Напиши так: <code>/%s текст</code>" % cmd)
         else:
-            frames, delay, delete_at_end = text_effect(cmd, content[:80])
-            threading.Thread(target=play_frames, args=(chat_id, frames, delay),
-                             kwargs={"final_delete": delete_at_end}, daemon=True).start()
+            run_effect(chat_id, cmd, content[:80])
         return True
     if cmd == "rainbow":
         content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
@@ -2250,6 +2309,9 @@ def handle_message(msg):
         if mat_check(msg, chat_id, uid, name, text):
             return
     if not text.startswith("/"):
+        eff = take_pending_effect(chat_id, uid)  # text typed after pressing an effect button
+        if eff:
+            run_effect(chat_id, eff, text[:80])
         return
     parts = text.split()
     cmd = parts[0].split("@")[0].lower().lstrip("/")
@@ -2327,11 +2389,62 @@ def handle_callback(cq):
         return
     if data == "toolsmenu":
         answer_callback(cb_id)
-        send_message(chat_id, TOOLS_TEXT, kb([[btn("📜 Все команды", "allcmds")]]))
+        send_message(chat_id, TOOLS_TEXT, tools_keyboard())
         return
     if data == "allcmds":
         answer_callback(cb_id)
         send_message(chat_id, ALL_COMMANDS_TEXT)
+        return
+    if data == "effectsmenu":
+        answer_callback(cb_id)
+        send_message(chat_id, "✨ <b>Эффекты</b>\nБез текста — запускаются сразу. С текстом — нажми кнопку и отправь текст следующим сообщением.", effects_keyboard())
+        return
+    if data == "funmenu":
+        answer_callback(cb_id)
+        send_message(chat_id, "🎲 <b>Развлечения</b>", fun_keyboard())
+        return
+    if data.startswith("fx:"):  # no-text animations run immediately
+        anim = ANIMATIONS.get(data.split(":", 1)[1])
+        if anim:
+            answer_callback(cb_id)
+            threading.Thread(target=play_frames, args=(chat_id, anim()), daemon=True).start()
+        else:
+            answer_callback(cb_id, "Нет такой анимации")
+        return
+    if data.startswith("fxp:"):  # text effects: wait for the user's next message
+        eff = data.split(":", 1)[1]
+        pending_effects[(chat_id, uid)] = (eff, time.time())
+        answer_callback(cb_id, "Жду текст сообщением")
+        send_message(chat_id, "✏️ Напиши текст для эффекта <b>%s</b> следующим сообщением (отмена: /cancel)." %
+                     html.escape(eff))
+        return
+    if data.startswith("fun:"):
+        reply = fun_command(data.split(":", 1)[1], "", "")
+        answer_callback(cb_id)
+        if reply:
+            send_message(chat_id, reply)
+        return
+    if data.startswith("tool:"):
+        tcmd = data.split(":", 1)[1]
+        if tcmd in ("antispam", "mat"):
+            if chat_id > 0:
+                answer_callback(cb_id, "Это работает в группах", alert=True)
+            elif not is_chat_admin(chat_id, uid):
+                answer_callback(cb_id, "Только админ чата", alert=True)
+            else:
+                store = antispam if tcmd == "antispam" else mat_filter
+                store[chat_id] = not store.get(chat_id)
+                answer_callback(cb_id, ("Антиспам " if tcmd == "antispam" else "Фильтр мата ") +
+                                ("включён ✅" if store[chat_id] else "выключен ❌"))
+        elif tcmd == "id":
+            answer_callback(cb_id)
+            send_message(chat_id, "Чат: <code>%s</code>\nТы: <code>%s</code> (%s)" %
+                         (chat_id, uid, html.escape(name)))
+        else:
+            reply = fun_command(tcmd, "", "")
+            answer_callback(cb_id)
+            if reply:
+                send_message(chat_id, reply)
         return
     chat_type = (msg.get("chat") or {}).get("type")
     if data == "duelmenu":
@@ -2661,6 +2774,9 @@ def handle_business_message(msg):
             return
 
     if not text.startswith("/"):
+        eff = take_pending_effect(chat_id, uid)
+        if eff:
+            run_effect(chat_id, eff, text[:80], conn)
         return
     parts = text.split()
     addressed = "@" in parts[0]

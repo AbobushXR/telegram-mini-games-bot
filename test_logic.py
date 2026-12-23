@@ -184,6 +184,18 @@ def test_tools():
         eff = bot.text_effect(cmd, "Привет")
         assert eff and eff[0] and isinstance(eff[2], bool), cmd
     assert bot.text_effect("nope", "x") is None
+    # button menus cover the same actions as the commands
+    fx = [b["callback_data"] for row in bot.effects_keyboard()["inline_keyboard"] for b in row]
+    assert "fx:heart" in fx and "fxp:anim" in fx
+    for cb in [b["callback_data"] for row in bot.fun_keyboard()["inline_keyboard"]
+               for b in row if b["callback_data"].startswith("fun:")]:
+        assert bot.fun_command(cb.split(":", 1)[1], "", ""), cb
+    # pressing an effect button then sending text runs the effect once
+    bot.pending_effects[(1, 2)] = ("hack", time.time())
+    assert bot.take_pending_effect(1, 2) == "hack"
+    assert bot.take_pending_effect(1, 2) is None
+    bot.pending_effects[(1, 2)] = ("hack", time.time() - 500)
+    assert bot.take_pending_effect(1, 2) is None
     rf = bot.rainbow_frames("привет")
     assert rf and "🔴п" in rf[0] and "🔵" in rf[1]
     # mat filter
