@@ -2359,6 +2359,20 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
     return False
 
 
+def dev_connect(chat_id, target):
+    global dev_target
+    dev_target = target
+    send_message(chat_id, "🔌 Подключился к <code>%s</code> (%s).\n"
+                          "Пиши текст без команд — он уйдёт этому человеку, а его ответы придут тебе. "
+                          "/disconnect чтобы выйти." % (target, html.escape(user_names.get(target, "?"))))
+
+
+def dev_disconnect(chat_id):
+    global dev_target
+    dev_target = None
+    send_message(chat_id, "⏏️ Отключился.")
+
+
 def resolve_user(arg):
     """User id from '123456789' or '@username' (usernames seen by the bot)."""
     arg = (arg or "").strip()
@@ -2386,15 +2400,13 @@ def handle_dev_command(cmd, arg, text, chat_id, uid, name):
         return True
     if cmd == "users":
         ids = sorted(stats["users"])
-        lines = ["👥 <b>Пользователи (%d):</b>" % len(ids)]
-        for u in ids[:60]:
-            mark = " ← ты" if u == DEV_ID else (" ← выбран" if u == dev_target else "")
-            seen = time.strftime("%d.%m %H:%M", time.localtime(user_last[u])) if u in user_last else ""
-            nick = "@" + user_usernames[u] if u in user_usernames else ""
-            lines.append("• <code>%s</code> %s %s %s" % (u, html.escape(user_names.get(u, "?")), nick, seen + mark))
-        if len(ids) > 60:
-            lines.append("…")
-        send_message(chat_id, "\n".join(lines))
+        rows = []
+        for u in ids[:24]:
+            nick = "@" + user_usernames[u] if u in user_usernames else str(u)
+            mark = "✅ " if u == dev_target else ("⭐ " if u == DEV_ID else "")
+            rows.append([btn((mark + "👤 " + user_names.get(u, "?") + " " + nick)[:60], "devconn:%d" % u)])
+        rows.append([btn("⏏️ Отключиться", "devdisconnect")])
+        send_message(chat_id, "👥 <b>Пользователи (%d)</b> — нажми, чтобы подключиться:" % len(ids), kb(rows))
         return True
     if cmd == "connect":
         dev_target_new = resolve_user(arg)
@@ -2402,15 +2414,12 @@ def handle_dev_command(cmd, arg, text, chat_id, uid, name):
             send_message(chat_id, "Не нашёл. Напиши <code>/connect 123456789</code> или <code>/connect @ник</code> "
                                   "(ник виден, если человек хоть раз писал боту).")
             return True
-        dev_target = dev_target_new
-        if dev_target not in stats["users"]:
+        if dev_target_new not in stats["users"]:
             send_message(chat_id, "⚠️ Такого пользователя не знаю, но попробую: пусть он хоть раз написал боту.")
-        send_message(chat_id, "🔌 Подключился к <code>%s</code> (%s).\nПиши сообщения — они придут ему. /disconnect чтобы выйти." %
-                     (dev_target, html.escape(user_names.get(dev_target, "?"))))
+        dev_connect(chat_id, dev_target_new)
         return True
     if cmd == "disconnect":
-        dev_target = None
-        send_message(chat_id, "⏏️ Отключился.")
+        dev_disconnect(chat_id)
         return True
     if cmd == "say":
         parts = text.split(None, 2)
@@ -2555,6 +2564,20 @@ def handle_callback(cq):
     if data == "allcmds":
         answer_callback(cb_id)
         send_message(chat_id, ALL_COMMANDS_TEXT)
+        return
+    if data.startswith("devconn:"):
+        if DEV_ID is None or uid != DEV_ID:
+            answer_callback(cb_id, "Только для разработчика", alert=True)
+            return
+        answer_callback(cb_id, "Подключено")
+        dev_connect(chat_id, int(data.split(":", 1)[1]))
+        return
+    if data == "devdisconnect":
+        if DEV_ID is None or uid != DEV_ID:
+            answer_callback(cb_id, "Только для разработчика", alert=True)
+            return
+        answer_callback(cb_id)
+        dev_disconnect(chat_id)
         return
     if data == "effectsmenu":
         answer_callback(cb_id)

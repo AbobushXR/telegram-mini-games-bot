@@ -350,6 +350,13 @@ def test_dev_console():
     assert bot.handle_dev_command("say", "@bob", "/say @bob привет", 10, 1, "Dev")
     assert bot.handle_dev_command("disconnect", "", "/disconnect", 10, 1, "Dev")
     assert bot.dev_target is None
+    # one-tap connect from the /users buttons
+    bot.handle_callback({"id": "cb", "data": "devconn:2", "from": {"id": 1, "first_name": "Dev"},
+                         "message": {"message_id": 5, "chat": {"id": 10, "type": "private"}}})
+    assert bot.dev_target == 2
+    bot.handle_callback({"id": "cb", "data": "devdisconnect", "from": {"id": 1, "first_name": "Dev"},
+                         "message": {"message_id": 5, "chat": {"id": 10, "type": "private"}}})
+    assert bot.dev_target is None
     bot.DEV_ID = None
 
 
