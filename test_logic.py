@@ -342,7 +342,12 @@ def test_dev_console():
     assert bot.dev_target == 2
     assert not bot.handle_dev_command("connect", "3", "/connect 3", 10, 9, "Other")
     assert bot.dev_target == 2                     # strangers can't use the console
-    assert bot.handle_dev_command("say", "2", "/say 2 привет", 10, 1, "Dev")
+    bot.user_usernames[2] = "bob"
+    assert bot.resolve_user("@bob") == 2 and bot.resolve_user("2") == 2
+    assert bot.resolve_user("@nobody") is None
+    assert bot.handle_dev_command("connect", "@bob", "/connect @bob", 10, 1, "Dev")
+    assert bot.dev_target == 2
+    assert bot.handle_dev_command("say", "@bob", "/say @bob привет", 10, 1, "Dev")
     assert bot.handle_dev_command("disconnect", "", "/disconnect", 10, 1, "Dev")
     assert bot.dev_target is None
     bot.DEV_ID = None

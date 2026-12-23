@@ -37,6 +37,7 @@ BOT_ID = None
 DEV_ID = int(os.environ["DEV_ID"]) if os.environ.get("DEV_ID", "").strip().isdigit() else None
 dev_target = None         # user the developer is currently talking to
 user_names = {}           # user_id -> first name (last seen)
+user_usernames = {}       # user_id -> @username (lowercase, last seen)
 user_last = {}            # user_id -> last activity timestamp
 
 MAX_PLAYERS = 8
@@ -2358,6 +2359,18 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
     return False
 
 
+def resolve_user(arg):
+    """User id from '123456789' or '@username' (usernames seen by the bot)."""
+    arg = (arg or "").strip()
+    if arg.isdigit():
+        return int(arg)
+    key = arg.lstrip("@").lower()
+    for u, un in user_usernames.items():
+        if un == key:
+            return u
+    return None
+
+
 def handle_dev_command(cmd, arg, text, chat_id, uid, name):
     """Developer console: reach users of the bot. Works only for DEV_ID."""
     global dev_target
@@ -2377,16 +2390,19 @@ def handle_dev_command(cmd, arg, text, chat_id, uid, name):
         for u in ids[:60]:
             mark = " ← ты" if u == DEV_ID else (" ← выбран" if u == dev_target else "")
             seen = time.strftime("%d.%m %H:%M", time.localtime(user_last[u])) if u in user_last else ""
-            lines.append("• <code>%s</code> %s %s%s" % (u, html.escape(user_names.get(u, "?")), seen, mark))
+            nick = "@" + user_usernames[u] if u in user_usernames else ""
+            lines.append("• <code>%s</code> %s %s %s" % (u, html.escape(user_names.get(u, "?")), nick, seen + mark))
         if len(ids) > 60:
             lines.append("…")
         send_message(chat_id, "\n".join(lines))
         return True
     if cmd == "connect":
-        if not arg.isdigit():
-            send_message(chat_id, "Напиши: <code>/connect 123456789</code> (id из /users)")
+        dev_target_new = resolve_user(arg)
+        if dev_target_new is None:
+            send_message(chat_id, "Не нашёл. Напиши <code>/connect 123456789</code> или <code>/connect @ник</code> "
+                                  "(ник виден, если человек хоть раз писал боту).")
             return True
-        dev_target = int(arg)
+        dev_target = dev_target_new
         if dev_target not in stats["users"]:
             send_message(chat_id, "⚠️ Такого пользователя не знаю, но попробую: пусть он хоть раз написал боту.")
         send_message(chat_id, "🔌 Подключился к <code>%s</code> (%s).\nПиши сообщения — они придут ему. /disconnect чтобы выйти." %
@@ -2398,10 +2414,11 @@ def handle_dev_command(cmd, arg, text, chat_id, uid, name):
         return True
     if cmd == "say":
         parts = text.split(None, 2)
-        if len(parts) < 3 or not parts[1].isdigit():
-            send_message(chat_id, "Напиши: <code>/say 123456789 текст</code>")
+        target = resolve_user(parts[1]) if len(parts) > 1 else None
+        if len(parts) < 3 or target is None:
+            send_message(chat_id, "Напиши: <code>/say 123456789 текст</code> или <code>/say @ник текст</code>")
             return True
-        res = send_message(int(parts[1]), "👨‍💻 <b>Разработчик:</b> " + html.escape(parts[2]))
+        res = send_message(target, "👨‍💻 <b>Разработчик:</b> " + html.escape(parts[2]))
         send_message(chat_id, "📨 Отправлено." if res else "❌ Не вышло: пользователь ещё не писал боту?")
         return True
     return False
@@ -2417,6 +2434,8 @@ def handle_message(msg):
         touch_stats(uid)
         user_names[uid] = name
         user_last[uid] = time.time()
+        if user.get("username"):
+            user_usernames[uid] = user["username"].lower()
     text = (msg.get("text") or "").strip()
     counter_mute = text.lower().startswith(("/antimuteme", "/countermute"))
 
@@ -2512,6 +2531,10 @@ def handle_callback(cq):
     name = user.get("first_name") or "Игрок"
     if uid and not user.get("is_bot"):
         touch_stats(uid)
+        user_names[uid] = name
+        user_last[uid] = time.time()
+        if user.get("username"):
+            user_usernames[uid] = user["username"].lower()
     msg = cq.get("message") or {}
     chat_id = (msg.get("chat") or {}).get("id")
     if chat_id is None:
