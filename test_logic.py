@@ -130,7 +130,8 @@ def test_snail_and_sessions():
 def test_tools():
     for c in ("/maze", "/duo", "/mute", "/anim", "/commands",
               "/spam", "/spamstop", "/antispam", "/slow", "/coin", "/8ball", "/ping",
-              "/choose", "/rps", "/reverse", "/joke", "/fact", "/quote"):
+              "/choose", "/rps", "/reverse", "/joke", "/fact", "/quote",
+              "/antimute", "/fire", "/matrix", "/rocket", "/spinner"):
         assert c in bot.ALL_COMMANDS_TEXT, c
     # fun commands work in normal and business chats
     assert "🎲" in bot.fun_command("dice", "", "/dice")
@@ -256,6 +257,21 @@ def test_business():
     bot.handle_business_connection({"id": "conn-1", "is_enabled": False, "user": {"id": 77}})
 
 
+def test_antimute_and_animations():
+    for name, fn in bot.ANIMATIONS.items():
+        assert fn(), name
+    bot.antimute[-99] = {5}
+    bot.muted[(-99, 5)] = time.time() + 600
+    bot.handle_chat_member({"chat": {"id": -99},
+                            "new_chat_member": {"status": "restricted", "can_send_messages": False,
+                                                "user": {"id": 5, "first_name": "Bob"}}})
+    assert (-99, 5) not in bot.muted          # unmuted by anti-mute
+    bot.antimute.pop(-99)
+    bot.handle_chat_member({"chat": {"id": -99},
+                            "new_chat_member": {"status": "restricted", "can_send_messages": False,
+                                                "user": {"id": 6, "first_name": "Eve"}}})
+
+
 def test_business_mute():
     import tempfile
     bot.MUTED_PATH = tempfile.mktemp(suffix="muted.json")
@@ -312,5 +328,6 @@ if __name__ == "__main__":
     test_stats_and_site(); print("stats + site OK")
     test_business(); print("business mode OK")
     test_business_mute(); print("business mute OK")
+    test_antimute_and_animations(); print("antimute + animations OK")
     test_duel(); print("duel OK")
     print("ALL OK")

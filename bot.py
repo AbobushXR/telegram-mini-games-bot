@@ -53,6 +53,7 @@ recent_msgs = {}          # (chat_id, user_id) -> [(ts, text)]
 antispam_warned = {}       # (chat_id, user_id) -> ts of last warning
 mat_filter = {}           # chat_id -> True when bad words are deleted
 mat_warned = {}           # (chat_id, user_id) -> ts of last warning
+antimute = {}             # chat_id -> set(user_ids) that get auto-unmuted
 spam_flags = {}           # chat_id -> threading.Event to stop a running /spam
 business_conns = {}       # user_id -> business connection id (chat automation)
 lock = threading.Lock()   # guards sessions + edits
@@ -1270,11 +1271,13 @@ ALL_COMMANDS_TEXT = (
     "/del /pin /unpin\n"
     "/antispam on|off — автоудаление спама\n"
     "/mat on|off — удалять мат\n"
+    "/antimute — защита от мута (ответь на сообщение)\n"
     "/slow 10 или /slow off — медленный режим\n\n"
     "<b>💣 Спам:</b>\n"
     "/spam 5 текст (1–100) /spamstop\n\n"
     "<b>✨ Эффекты:</b>\n"
-    "/anim текст /type текст /heart /rainbow текст\n\n"
+    "/anim текст /type текст /heart /rainbow текст\n"
+    "/fire /matrix /rocket /spinner\n\n"
     "<b>🎲 Развлечения:</b>\n"
     "/coin /dice /roll 100 /8ball вопрос\n"
     "/choose a | b | c /rps камень /reverse текст\n"
@@ -1319,6 +1322,7 @@ TOOLS_TEXT = (
     "<code>/spamstop</code> — остановить спам\n"
     "<code>/antispam on|off</code> — автоудаление спама в группе\n"
     "<code>/mat on|off</code> — удалять мат\n"
+    "<code>/antimute</code> / <code>/antimute off</code> / <code>/antimute list</code> — защита от мута\n"
     "<code>/slow 10</code> / <code>/slow off</code> — медленный режим группы\n\n"
     "<b>✨ Эффекты:</b>\n"
     "<code>/anim текст</code> — анимированный текст\n"
@@ -1526,6 +1530,34 @@ RAINBOW = ["🔴", "🟠", "🟡", "🟢", "🔵", "🟣"]
 def heart_frames():
     return ["\n".join(row.replace("♥", c) for row in HEART_SHAPE)
             for c in ["❤️", "🧡", "💛", "💚", "💙", "💜", "💗", "💖"]]
+
+
+def fire_frames():
+    base = ["   🔥   ", "  🔥🔥  ", " 🔥🔥🔥 ", "🔥🔥🔥🔥"]
+    return ["\n".join(base[k % 4:] + base[:k % 4]) for k in range(8)]
+
+
+def matrix_frames(n=8):
+    return ["\n".join("".join(random.choice("01") for _ in range(12)) for _ in range(6))
+            for _ in range(n)]
+
+
+def rocket_frames():
+    return ["🚀",
+            "🚀\n💨",
+            "🚀\n 💨",
+            "🚀\n  💨\n  💨",
+            "🚀\n   💨\n   💨",
+            "🚀✨ Поехали!"]
+
+
+def spinner_frames():
+    spin = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+    return ["%s Загрузка..." % c for c in spin] + ["✅ Готово!"]
+
+
+ANIMATIONS = {"heart": heart_frames, "fire": fire_frames, "matrix": matrix_frames,
+              "rocket": rocket_frames, "spinner": spinner_frames}
 
 
 def rainbow_frames(text, max_frames=6):
@@ -1791,6 +1823,36 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
                          args=(chat_id, n, content[:300], stop, delay), daemon=True).start()
         send_message(chat_id, "💣 Спамлю %d раз. Стоп: /spamstop" % n)
         return True
+    if cmd == "antimute":
+        if is_private:
+            send_message(chat_id, "🛠 Антимут — для групп.")
+            return True
+        if not is_chat_admin(chat_id, uid):
+            send_message(chat_id, "🛡 Только админ чата.")
+            return True
+        tid, tname = reply_target(msg)
+        arg_l = arg.lower()
+        if arg_l in ("off", "clear", "выкл"):
+            antimute.pop(chat_id, None)
+            send_message(chat_id, "🛡 Антимут выключен.")
+            return True
+        if arg_l in ("list", "список"):
+            ids = antimute.get(chat_id) or set()
+            send_message(chat_id, "🛡 Под антимутом:\n" + "\n".join("<code>%s</code>" % i for i in ids)
+                         if ids else "🛡 Список пуст.")
+            return True
+        if not tid:
+            send_message(chat_id, "Ответь на сообщение того, кого защищать: <code>/antimute</code>")
+            return True
+        protected = antimute.setdefault(chat_id, set())
+        if tid in protected and arg_l in ("del", "remove", "убери"):
+            protected.discard(tid)
+            send_message(chat_id, "🛡 %s больше не под антимутом." % html.escape(tname))
+        else:
+            protected.add(tid)
+            send_message(chat_id, "🛡 Антимут: %s защищён. Если его замутят, я сниму ограничение." %
+                         html.escape(tname))
+        return True
     if cmd in ("antispam", "slow", "mat"):
         if is_private:
             send_message(chat_id, "🛠 Это для групп.")
@@ -1840,8 +1902,8 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
         else:
             threading.Thread(target=play_typing, args=(chat_id, content[:120]), daemon=True).start()
         return True
-    if cmd == "heart":
-        threading.Thread(target=play_frames, args=(chat_id, heart_frames()), daemon=True).start()
+    if cmd in ANIMATIONS:
+        threading.Thread(target=play_frames, args=(chat_id, ANIMATIONS[cmd]()), daemon=True).start()
         return True
     if cmd == "rainbow":
         content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
@@ -2294,13 +2356,33 @@ BUSINESS_HELP = (
     "/choose a | b | c /rps камень /reverse текст\n"
     "/joke /fact /quote /slot /rate текст /love Аня Боря /split A B C D\n"
     "/calc 2+2 /password 16 /uuid /sha256 текст /base64 текст\n"
-    "/anim текст /type текст /heart /rainbow текст\n\n"
+    "/anim текст /type текст /heart /rainbow текст\n"
+    "/fire /matrix /rocket /spinner\n\n"
     "<b>🛡 Модерация в чатах:</b>\n"
     "/mute 10 — ответь на сообщение: его сообщения удаляются\n"
     "/unmute /muted\n\n"
     "Игры с кнопками и модерация — в личке со мной (@MySuperGame2026_bot) или в группе.\n"
     "Отвечаю на команды владельца аккаунта или на команды вида <code>/ping@MySuperGame2026_bot</code>."
 )
+
+
+def handle_chat_member(cm):
+    """Anti-mute: if a protected member gets restricted, lift it."""
+    chat_id = (cm.get("chat") or {}).get("id")
+    new = cm.get("new_chat_member") or {}
+    user = new.get("user") or {}
+    uid = user.get("id")
+    if new.get("status") != "restricted" or new.get("can_send_messages", True):
+        return
+    if uid not in (antimute.get(chat_id) or set()):
+        return
+    res = api_call("restrictChatMember", {"chat_id": chat_id, "user_id": uid,
+                                          "permissions": FULL_PERMS})
+    if res:
+        send_message(chat_id, "🛡 Антимут сработал: %s размучен." %
+                     html.escape(user.get("first_name") or "пользователь"))
+    muted.pop((chat_id, uid), None)
+    save_muted()
 
 
 def handle_business_connection(bc):
@@ -2396,11 +2478,11 @@ def handle_business_message(msg):
             save_muted()
             send_message(chat_id, "🔊 Мут снят.", business=conn)
         return
-    if cmd in ("anim", "type", "typing", "heart", "rainbow"):
+    if cmd in ("anim", "type", "typing", "rainbow") or cmd in ANIMATIONS:
         content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
-        if cmd == "heart":
+        if cmd in ANIMATIONS:
             threading.Thread(target=play_frames,
-                             args=(chat_id, heart_frames(), 0.8, conn), daemon=True).start()
+                             args=(chat_id, ANIMATIONS[cmd](), 0.8, conn), daemon=True).start()
             return
         if not content:
             send_message(chat_id, "Напиши так: <code>/%s текст</code>" % cmd, business=conn)
@@ -2547,7 +2629,8 @@ def main():
             res = api_call("getUpdates",
                            {"offset": offset, "timeout": 30,
                             "allowed_updates": ["message", "edited_message", "callback_query",
-                                                "business_connection", "business_message"]},
+                                                "business_connection", "business_message",
+                                                "chat_member"]},
                            timeout=40)
             if res is None or res is False:  # network/API down: back off
                 time.sleep(2)
@@ -2564,6 +2647,8 @@ def main():
                         euid = (em.get("from") or {}).get("id")
                         if muted.get((cid, euid), 0) > time.time():
                             api_call("deleteMessage", {"chat_id": cid, "message_id": em.get("message_id")})
+                    elif "chat_member" in upd:
+                        handle_chat_member(upd["chat_member"])
                     elif "business_connection" in upd:
                         handle_business_connection(upd["business_connection"])
                     elif "business_message" in upd:
