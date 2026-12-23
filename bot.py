@@ -1521,48 +1521,38 @@ def play_typing(chat_id, text, business=None):
         edit_message(chat_id, mid, f, business=business)
 
 
-BIG_HEART = [
-    "  ♥♥♥   ♥♥♥  ",
-    " ♥♥♥♥♥ ♥♥♥♥♥ ",
-    "♥♥♥♥♥♥♥♥♥♥♥♥♥",
-    "♥♥♥♥♥♥♥♥♥♥♥♥♥",
-    " ♥♥♥♥♥♥♥♥♥♥♥ ",
-    "  ♥♥♥♥♥♥♥♥♥  ",
-    "   ♥♥♥♥♥♥♥   ",
-    "    ♥♥♥♥♥    ",
-    "     ♥♥♥     ",
-    "      ♥      ",
+HEART_PATTERN = [
+    "..XX...XX..",
+    ".XXXX.XXXX.",
+    "XXXXXXXXXXX",
+    "XXXXXXXXXXX",
+    "XXXXXXXXXXX",
+    ".XXXXXXXXX.",
+    "..XXXXXXX..",
+    "...XXXXX...",
+    "....XXX....",
+    ".....X.....",
 ]
 HEART_COLORS = ["❤️", "🧡", "💛", "💚", "💙", "💜", "💖", "💗"]
 RAINBOW = ["🔴", "🟠", "🟡", "🟢", "🔵", "🟣"]
 
 
 def heart_frames():
-    """Big heart made of small multicoloured hearts: shimmer, fade, done."""
+    """Pixel heart: ❤️ fill on 🤍 background, colour cycling, then it fades out."""
     frames = []
-    for k in range(8):  # colour shimmer
-        rows = []
-        for row in BIG_HEART:
-            out, i = [], 0
-            for ch in row:
-                if ch == "♥":
-                    out.append(HEART_COLORS[(i + k) % len(HEART_COLORS)])
-                    i += 1
-                else:
-                    out.append(" ")
-            rows.append("".join(out))
-        frames.append("\n".join(rows))
-    for k in range(1, 5):  # the little hearts run out
-        rows = []
-        for row in BIG_HEART:
-            out = []
-            for ch in row:
-                if ch == "♥":
-                    out.append("🤍" if random.random() < k / 5.0 else random.choice(HEART_COLORS))
-                else:
-                    out.append(" ")
-            rows.append("".join(out))
-        frames.append("\n".join(rows))
+    for k in range(10):  # solid red first, then colour cycling
+        color = HEART_COLORS[k % len(HEART_COLORS)]
+        frames.append("\n".join("".join(color if ch == "X" else "🤍" for ch in row)
+                                for row in HEART_PATTERN))
+    fill = [(r, c) for r, row in enumerate(HEART_PATTERN)
+            for c, ch in enumerate(row) if ch == "X"]
+    random.shuffle(fill)
+    for k in range(1, 5):  # the hearts run out
+        gone = set(fill[: int(len(fill) * k / 4)])
+        frames.append("\n".join(
+            "".join("🤍" if ch != "X" or (r, c) in gone else random.choice(HEART_COLORS)
+                    for c, ch in enumerate(row))
+            for r, row in enumerate(HEART_PATTERN)))
     frames.append("💖")
     return frames
 

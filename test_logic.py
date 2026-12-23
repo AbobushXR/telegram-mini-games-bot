@@ -170,9 +170,10 @@ def test_tools():
     hf = bot.heart_frames()
     assert len(hf) >= 12 and hf[-1] == "💖"
     first = hf[0].splitlines()
-    # 10 rows x 13 cells (an emoji cell can be 1-2 code points)
-    assert len(first) == 10 and all(13 <= len(r) <= 26 for r in first)
-    assert "".join(first).count("❤️") > 3
+    # 10 rows x 11 cells (an emoji cell can be 1-2 code points)
+    assert len(first) == 10 and all(11 <= len(r) <= 22 for r in first)
+    assert "".join(first).count("❤️") == 70   # clear pixel-heart shape
+    assert "🤍" in first[0]
     rf = bot.rainbow_frames("привет")
     assert rf and "🔴п" in rf[0] and "🔵" in rf[1]
     # mat filter
