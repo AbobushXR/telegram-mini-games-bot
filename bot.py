@@ -52,6 +52,7 @@ antispam = {}             # chat_id -> True when anti-spam is on
 recent_msgs = {}          # (chat_id, user_id) -> [(ts, text)]
 antispam_warned = {}       # (chat_id, user_id) -> ts of last warning
 mat_filter = {}           # chat_id -> True when bad words are deleted
+matnice = {}              # chat_id -> True when bad words are answered nicely
 mat_warned = {}           # (chat_id, user_id) -> ts of last warning
 antimute = {}             # chat_id -> set(user_ids) that get auto-unmuted
 spam_flags = {}           # chat_id -> threading.Event to stop a running /spam
@@ -1272,6 +1273,7 @@ ALL_COMMANDS_TEXT = (
     "/del /pin /unpin\n"
     "/antispam on|off — автоудаление спама\n"
     "/mat on|off — удалять мат\n"
+    "/matnice on|off — добрая замена мата\n"
     "/antimute — защита от мута (ответь на сообщение)\n"
     "/slow 10 или /slow off — медленный режим\n\n"
     "<b>💣 Спам:</b>\n"
@@ -1354,6 +1356,7 @@ TOOLS_TEXT = (
     "<code>/spamstop</code> — остановить спам\n"
     "<code>/antispam on|off</code> — автоудаление спама в группе\n"
     "<code>/mat on|off</code> — удалять мат\n"
+    "<code>/matnice on|off</code> — добрая замена мата\n"
     "<code>/antimute</code> / <code>/antimute off</code> / <code>/antimute list</code> — защита от мута\n"
     "<code>/slow 10</code> / <code>/slow off</code> — медленный режим группы\n\n"
     "<b>✨ Эффекты:</b>\n"
@@ -1483,7 +1486,8 @@ def antispam_check(msg, chat_id, uid, name, text):
 
 
 MAT_PATTERNS = ["ху[йяеё]", "пизд", "залуп", "мудак", "мудил", "пидор", "шлюх",
-                "долбо[её]б", "бля", "сук[аи]", "еб[аеиу]"]
+                "долбо[её]б", "бля", "сук[аи]",
+                r"(?<![а-яё])еб[аеиу]", r"(?<![а-яё])ебл"]
 LEET = {"0": "о", "1": "и", "3": "з", "4": "а", "@": "а", "$": "с", "ё": "е"}
 
 
@@ -1492,6 +1496,23 @@ def has_mat(text):
     for ch, rep in LEET.items():
         t = t.replace(ch, rep)
     return any(re.search(p, t) for p in MAT_PATTERNS)
+
+
+NICE_PHRASES = ["твоя мама хорошая", "солнышко", "ромашка", "обнимаю",
+                "ты классный", "мир и любовь", "конфетка"]
+
+
+def nice_text(text):
+    """Same text with every bad word swapped for something kind."""
+    out = []
+    for part in re.split(r"(\s+)", text):
+        if part.strip() and has_mat(part):
+            m = re.match(r"^(.*?)([.,!?;:…]*)$", part)
+            tail = m.group(2) if m else ""
+            out.append(random.choice(NICE_PHRASES) + tail)
+        else:
+            out.append(part)
+    return "".join(out)
 
 
 def mat_check(msg, chat_id, uid, name, text):
@@ -2126,6 +2147,18 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
             send_message(chat_id, "🛡 Антимут: %s защищён. Если его замутят, я сниму ограничение." %
                          html.escape(tname))
         return True
+    if cmd == "matnice":
+        if not is_private and not is_chat_admin(chat_id, uid):
+            send_message(chat_id, "🛡 Только админ чата.")
+            return True
+        if arg.lower() in ("on", "вкл", "1"):
+            matnice[chat_id] = True
+        elif arg.lower() in ("off", "выкл", "0"):
+            matnice[chat_id] = False
+        send_message(chat_id, "🌸 Замена мата: <b>%s</b>\nВкл/выкл: <code>/matnice on</code> или <code>off</code>\n"
+                              "На мат бот отвечает доброй версией текста." %
+                     ("включена ✅" if matnice.get(chat_id) else "выключена ❌"))
+        return True
     if cmd in ("antispam", "slow", "mat"):
         if is_private:
             send_message(chat_id, "🛠 Это для групп.")
@@ -2308,6 +2341,8 @@ def handle_message(msg):
             return
         if mat_check(msg, chat_id, uid, name, text):
             return
+        if matnice.get(chat_id) and has_mat(text):  # kind replacement
+            send_message(chat_id, "🌸 %s: %s" % (html.escape(name), html.escape(nice_text(text))))
     if not text.startswith("/"):
         eff = take_pending_effect(chat_id, uid)  # text typed after pressing an effect button
         if eff:
@@ -2699,7 +2734,7 @@ BUSINESS_HELP = (
     "/fire /matrix /rocket /spinner\n\n"
     "<b>🛡 Модерация в чатах:</b>\n"
     "/mute 10 — ответь на сообщение: его сообщения удаляются\n"
-    "/unmute /muted /antimuteme (снять мут с себя)\n\n"
+    "/unmute /muted /antimuteme /matnice on|off\n\n"
     "Игры с кнопками и модерация — в личке со мной (@MySuperGame2026_bot) или в группе.\n"
     "Отвечаю на команды владельца аккаунта или на команды вида <code>/ping@MySuperGame2026_bot</code>."
 )
@@ -2777,6 +2812,9 @@ def handle_business_message(msg):
         eff = take_pending_effect(chat_id, uid)
         if eff:
             run_effect(chat_id, eff, text[:80], conn)
+        elif matnice.get(chat_id) and has_mat(text):  # kind replacement
+            send_message(chat_id, "🌸 %s: %s" % (html.escape(user.get("first_name") or "?"),
+                                                 html.escape(nice_text(text))), business=conn)
         return
     parts = text.split()
     addressed = "@" in parts[0]
@@ -2796,6 +2834,16 @@ def handle_business_message(msg):
         had = muted.pop((chat_id, uid), None)
         save_muted()
         send_message(chat_id, "🛡 Мут снят." if had else "🛡 Ты и так не в муте.", business=conn)
+        return
+    if cmd == "matnice":
+        if owner is not None and uid != owner:
+            return
+        if arg.lower() in ("on", "вкл", "1"):
+            matnice[chat_id] = True
+        elif arg.lower() in ("off", "выкл", "0"):
+            matnice[chat_id] = False
+        send_message(chat_id, "🌸 Замена мата: <b>%s</b>" %
+                     ("включена ✅" if matnice.get(chat_id) else "выключена ❌"), business=conn)
         return
     if cmd in ("mute", "unmute", "muted"):
         if owner is not None and uid != owner:

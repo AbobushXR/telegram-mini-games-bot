@@ -196,6 +196,11 @@ def test_tools():
     assert bot.take_pending_effect(1, 2) is None
     bot.pending_effects[(1, 2)] = ("hack", time.time() - 500)
     assert bot.take_pending_effect(1, 2) is None
+    # kind replacement of bad words
+    nt = bot.nice_text("ты еблан!! и пиздец")
+    assert "!!" in nt and not bot.has_mat(nt)
+    assert any(p in nt for p in bot.NICE_PHRASES)
+    assert bot.nice_text("привет как дела") == "привет как дела"
     rf = bot.rainbow_frames("привет")
     assert rf and "🔴п" in rf[0] and "🔵" in rf[1]
     # mat filter
