@@ -33,6 +33,11 @@ TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 API = "https://api.telegram.org/bot%s/" % TOKEN if TOKEN else ""
 BOT_USERNAME = os.environ.get("BOT_USERNAME", "").strip().lstrip("@")
 BOT_ID = None
+# Developer (owner) Telegram id: enables /users, /connect, /say, /disconnect.
+DEV_ID = int(os.environ["DEV_ID"]) if os.environ.get("DEV_ID", "").strip().isdigit() else None
+dev_target = None         # user the developer is currently talking to
+user_names = {}           # user_id -> first name (last seen)
+user_last = {}            # user_id -> last activity timestamp
 
 MAX_PLAYERS = 8
 MAZE_W, MAZE_H = 13, 13
@@ -1292,6 +1297,7 @@ ALL_COMMANDS_TEXT = (
     "/poll Вопрос | a | b /remind 5 купить хлеб /countdown 3\n\n"
     "<b>ℹ️ Инфо:</b>\n"
     "/id /ping /uptime /tools /commands /help\n"
+    "/dev — консоль разработчика (только для владельца бота)\n"
     "/cancel — отменить ожидание текста для эффекта\n\n"
     "💡 Всё то же есть кнопками: /games → «Эффекты», «Развлечения», «Инструменты».\n\n"
     "🌐 Сайт со счётчиком: https://mysupergame2026-bot.onrender.com"
@@ -2352,6 +2358,55 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
     return False
 
 
+def handle_dev_command(cmd, arg, text, chat_id, uid, name):
+    """Developer console: reach users of the bot. Works only for DEV_ID."""
+    global dev_target
+    if DEV_ID is None or uid != DEV_ID:
+        return False
+    if cmd in ("dev", "developer"):
+        send_message(chat_id,
+                     "👨‍💻 <b>Режим разработчика</b>\n"
+                     "/users — кто пользовался ботом\n"
+                     "/connect ID — писать в чат этого пользователя\n"
+                     "/disconnect — выйти\n"
+                     "/say ID текст — разово написать")
+        return True
+    if cmd == "users":
+        ids = sorted(stats["users"])
+        lines = ["👥 <b>Пользователи (%d):</b>" % len(ids)]
+        for u in ids[:60]:
+            mark = " ← ты" if u == DEV_ID else (" ← выбран" if u == dev_target else "")
+            seen = time.strftime("%d.%m %H:%M", time.localtime(user_last[u])) if u in user_last else ""
+            lines.append("• <code>%s</code> %s %s%s" % (u, html.escape(user_names.get(u, "?")), seen, mark))
+        if len(ids) > 60:
+            lines.append("…")
+        send_message(chat_id, "\n".join(lines))
+        return True
+    if cmd == "connect":
+        if not arg.isdigit():
+            send_message(chat_id, "Напиши: <code>/connect 123456789</code> (id из /users)")
+            return True
+        dev_target = int(arg)
+        if dev_target not in stats["users"]:
+            send_message(chat_id, "⚠️ Такого пользователя не знаю, но попробую: пусть он хоть раз написал боту.")
+        send_message(chat_id, "🔌 Подключился к <code>%s</code> (%s).\nПиши сообщения — они придут ему. /disconnect чтобы выйти." %
+                     (dev_target, html.escape(user_names.get(dev_target, "?"))))
+        return True
+    if cmd == "disconnect":
+        dev_target = None
+        send_message(chat_id, "⏏️ Отключился.")
+        return True
+    if cmd == "say":
+        parts = text.split(None, 2)
+        if len(parts) < 3 or not parts[1].isdigit():
+            send_message(chat_id, "Напиши: <code>/say 123456789 текст</code>")
+            return True
+        res = send_message(int(parts[1]), "👨‍💻 <b>Разработчик:</b> " + html.escape(parts[2]))
+        send_message(chat_id, "📨 Отправлено." if res else "❌ Не вышло: пользователь ещё не писал боту?")
+        return True
+    return False
+
+
 def handle_message(msg):
     chat = msg.get("chat", {})
     chat_id = chat.get("id")
@@ -2360,6 +2415,8 @@ def handle_message(msg):
     name = user.get("first_name") or "Игрок"
     if uid and not user.get("is_bot"):
         touch_stats(uid)
+        user_names[uid] = name
+        user_last[uid] = time.time()
     text = (msg.get("text") or "").strip()
     counter_mute = text.lower().startswith(("/antimuteme", "/countermute"))
 
@@ -2382,6 +2439,12 @@ def handle_message(msg):
         if deleted:
             return
     if not text.startswith("/"):
+        if DEV_ID and uid == DEV_ID and dev_target:  # developer writes into the user's chat
+            send_message(dev_target, "👨‍💻 <b>Разработчик:</b> " + html.escape(text))
+            return
+        if DEV_ID and dev_target == uid and uid != DEV_ID:  # user reply comes back to the developer
+            send_message(DEV_ID, "💬 <b>%s</b> (<code>%s</code>): %s" %
+                         (html.escape(name), uid, html.escape(text)))
         eff = take_pending_effect(chat_id, uid)  # text typed after pressing an effect button
         if eff:
             run_effect(chat_id, eff, text[:80])
@@ -2391,6 +2454,8 @@ def handle_message(msg):
     arg = parts[1] if len(parts) > 1 else ""
     is_private = chat.get("type") == "private"
 
+    if handle_dev_command(cmd, arg, text, chat_id, uid, name):
+        return
     if handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
         return
     if cmd == "start" and arg.startswith("D"):  # friend opened a duel invite link

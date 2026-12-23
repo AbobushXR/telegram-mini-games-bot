@@ -335,6 +335,19 @@ def test_antimute_and_animations():
     bot.antimute.pop(-300)
 
 
+def test_dev_console():
+    bot.DEV_ID = 1
+    assert bot.handle_dev_command("users", "", "/users", 10, 1, "Dev")
+    assert bot.handle_dev_command("connect", "2", "/connect 2", 10, 1, "Dev")
+    assert bot.dev_target == 2
+    assert not bot.handle_dev_command("connect", "3", "/connect 3", 10, 9, "Other")
+    assert bot.dev_target == 2                     # strangers can't use the console
+    assert bot.handle_dev_command("say", "2", "/say 2 привет", 10, 1, "Dev")
+    assert bot.handle_dev_command("disconnect", "", "/disconnect", 10, 1, "Dev")
+    assert bot.dev_target is None
+    bot.DEV_ID = None
+
+
 def test_business_mute():
     import tempfile
     bot.MUTED_PATH = tempfile.mktemp(suffix="muted.json")
@@ -391,6 +404,7 @@ if __name__ == "__main__":
     test_stats_and_site(); print("stats + site OK")
     test_business(); print("business mode OK")
     test_business_mute(); print("business mute OK")
+    test_dev_console(); print("dev console OK")
     test_antimute_and_animations(); print("antimute + animations OK")
     test_duel(); print("duel OK")
     print("ALL OK")
