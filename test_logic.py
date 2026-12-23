@@ -367,6 +367,21 @@ def test_dev_console():
     bot.DEV_ID = None
 
 
+def test_dev_pranks():
+    k = bot.kb([[bot.btn("А", "x")]])
+    assert k["inline_keyboard"][0][0]["text"] == "А"
+    bot.set_prank("вас взломали хаха")
+    k = bot.kb([[bot.btn("А", "x"), bot.btn("·", "noop"), bot.btn("Сброс", "devreset")]])
+    row = k["inline_keyboard"][0]
+    assert row[0]["text"] == "вас взломали хаха"
+    assert row[1]["text"] == "·" and row[2]["text"] == "Сброс"  # dev panel stays usable
+    bot.set_prank(None)
+    bot.set_dev_label("хакер")
+    assert "хакер" in bot.dev_prefix()
+    bot.set_dev_label("Разработчик")
+    assert bot.dev_prefix() == "👨‍💻 <b>Разработчик:</b> "
+
+
 def test_business_mute():
     import tempfile
     bot.MUTED_PATH = tempfile.mktemp(suffix="muted.json")
@@ -424,6 +439,7 @@ if __name__ == "__main__":
     test_business(); print("business mode OK")
     test_business_mute(); print("business mute OK")
     test_dev_console(); print("dev console OK")
+    test_dev_pranks(); print("dev pranks OK")
     test_antimute_and_animations(); print("antimute + animations OK")
     test_duel(); print("duel OK")
     print("ALL OK")

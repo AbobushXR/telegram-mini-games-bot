@@ -36,6 +36,9 @@ BOT_ID = None
 # Developer (owner) Telegram id: enables /users, /connect, /say, /disconnect.
 DEV_ID = int(os.environ["DEV_ID"]) if os.environ.get("DEV_ID", "").strip().isdigit() else None
 dev_target = None         # user the developer is currently talking to
+dev_label = "Разработчик"  # sender name used when the developer writes to a user
+prank_text = None         # when set, every inline button shows this text
+pending_dev = {}          # (chat_id, dev_id) -> "label" | "prank": waiting for new text
 user_names = {}           # user_id -> first name (last seen)
 user_usernames = {}       # user_id -> @username (lowercase, last seen)
 user_last = {}            # user_id -> last activity timestamp
@@ -247,6 +250,11 @@ def btn_url(text, url):
 
 
 def kb(rows):
+    if prank_text:  # 😈 prank mode: every button says the prank text
+        rows = [[dict(b, text=prank_text[:64])
+                 if ("callback_data" in b and b["callback_data"] != "noop"
+                     and not b["callback_data"].startswith("dev"))
+                 else b for b in row] for row in rows]
     return {"inline_keyboard": rows}
 
 
@@ -2359,6 +2367,20 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
     return False
 
 
+def set_dev_label(value):
+    global dev_label
+    dev_label = value
+
+
+def set_prank(value):
+    global prank_text
+    prank_text = value
+
+
+def dev_prefix():
+    return "👨‍💻 <b>%s:</b> " % html.escape(dev_label)
+
+
 def dev_connect(chat_id, target):
     global dev_target
     dev_target = target
@@ -2393,10 +2415,17 @@ def handle_dev_command(cmd, arg, text, chat_id, uid, name):
     if cmd in ("dev", "developer"):
         send_message(chat_id,
                      "👨‍💻 <b>Режим разработчика</b>\n"
-                     "/users — кто пользовался ботом\n"
-                     "/connect ID — писать в чат этого пользователя\n"
-                     "/disconnect — выйти\n"
-                     "/say ID текст — разово написать")
+                     "/users /connect ID|@ник /disconnect /say ID текст\n\n"
+                     "Сейчас: подпись «%s», кнопки %s" %
+                     (html.escape(dev_label),
+                      "пранк: «%s»" % html.escape(prank_text) if prank_text else "обычные"),
+                     kb([
+                         [btn("👥 Пользователи", "devusers")],
+                         [btn("✏️ Имя отправителя", "devset:label"),
+                          btn("😈 Пранк кнопок", "devset:prank")],
+                         [btn("♻️ Сбросить пранки", "devreset")],
+                         [btn("⏏️ Отключиться", "devdisconnect")],
+                     ]))
         return True
     if cmd == "users":
         ids = sorted(stats["users"])
@@ -2442,7 +2471,7 @@ def handle_dev_command(cmd, arg, text, chat_id, uid, name):
         if len(parts) < 3 or target is None:
             send_message(chat_id, "Напиши: <code>/say 123456789 текст</code> или <code>/say @ник текст</code>")
             return True
-        res = send_message(target, "👨‍💻 <b>Разработчик:</b> " + html.escape(parts[2]))
+        res = send_message(target, dev_prefix() + html.escape(parts[2]))
         send_message(chat_id, "📨 Отправлено." if res else "❌ Не вышло: пользователь ещё не писал боту?")
         return True
     return False
@@ -2473,6 +2502,18 @@ def handle_message(msg):
         return
 
     text = (msg.get("text") or "").strip()
+    pd = pending_dev.get((chat_id, uid)) if DEV_ID and uid == DEV_ID else None
+    if pd:  # dev panel asked for a new label / prank text
+        del pending_dev[(chat_id, uid)]
+        if text and not text.startswith("/"):
+            if pd == "label":
+                set_dev_label(text[:30])
+                send_message(chat_id, "✅ Имя отправителя: <b>%s</b>" % html.escape(dev_label))
+            else:
+                set_prank(text[:60])
+                send_message(chat_id, "😈 Кнопки теперь: <b>%s</b>\nВот как выглядит меню:" %
+                             html.escape(prank_text), menu_keyboard())
+            return
     counter_mute = text.lower().startswith(("/antimuteme", "/countermute"))
 
     # super-mute: everything from a muted user is deleted (counter-mute still gets through)
@@ -2495,7 +2536,7 @@ def handle_message(msg):
             return
     if not text.startswith("/"):
         if DEV_ID and uid == DEV_ID and dev_target:  # developer writes into the user's chat
-            send_message(dev_target, "👨‍💻 <b>Разработчик:</b> " + html.escape(text))
+            send_message(dev_target, dev_prefix() + html.escape(text))
             return
         if DEV_ID and dev_target == uid and uid != DEV_ID:  # user reply comes back to the developer
             send_message(DEV_ID, "💬 <b>%s</b> (<code>%s</code>): %s" %
@@ -2591,6 +2632,32 @@ def handle_callback(cq):
     if data == "allcmds":
         answer_callback(cb_id)
         send_message(chat_id, ALL_COMMANDS_TEXT)
+        return
+    if data == "devusers":
+        if DEV_ID is None or uid != DEV_ID:
+            answer_callback(cb_id, "Только для разработчика", alert=True)
+            return
+        answer_callback(cb_id)
+        handle_dev_command("users", "", "/users", chat_id, uid, name)
+        return
+    if data.startswith("devset:"):
+        if DEV_ID is None or uid != DEV_ID:
+            answer_callback(cb_id, "Только для разработчика", alert=True)
+            return
+        kind = data.split(":", 1)[1]
+        pending_dev[(chat_id, uid)] = kind
+        answer_callback(cb_id, "Жду текст")
+        send_message(chat_id, "Отправь новый текст для %s." %
+                     ("подписи отправителя" if kind == "label" else "всех кнопок"))
+        return
+    if data == "devreset":
+        if DEV_ID is None or uid != DEV_ID:
+            answer_callback(cb_id, "Только для разработчика", alert=True)
+            return
+        set_dev_label("Разработчик")
+        set_prank(None)
+        answer_callback(cb_id, "Пранки сброшены")
+        send_message(chat_id, "♻️ Сброшено: подпись «Разработчик», кнопки обычные.")
         return
     if data.startswith("devconn:"):
         if DEV_ID is None or uid != DEV_ID:
