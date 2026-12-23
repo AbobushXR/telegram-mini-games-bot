@@ -382,6 +382,21 @@ def test_dev_pranks():
     assert bot.dev_prefix() == "👨‍💻 <b>Разработчик:</b> "
 
 
+def test_co_devs():
+    bot.DEV_ID = 1
+    bot.dev_ids.clear()
+    assert bot.is_dev(1) and not bot.is_dev(2)
+    # a stranger can't add developers
+    bot.handle_dev_command("devadd", "2", "/devadd 2", 10, 2, "Friend")
+    assert not bot.is_dev(2)
+    # the owner can
+    bot.handle_dev_command("devadd", "2", "/devadd 2", 10, 1, "Owner")
+    assert bot.is_dev(2)
+    assert bot.handle_dev_command("users", "", "/users", 10, 2, "Friend")  # co-dev has the console
+    bot.dev_ids.clear()
+    bot.DEV_ID = None
+
+
 def test_business_mute():
     import tempfile
     bot.MUTED_PATH = tempfile.mktemp(suffix="muted.json")
@@ -440,6 +455,7 @@ if __name__ == "__main__":
     test_business_mute(); print("business mute OK")
     test_dev_console(); print("dev console OK")
     test_dev_pranks(); print("dev pranks OK")
+    test_co_devs(); print("co-developers OK")
     test_antimute_and_animations(); print("antimute + animations OK")
     test_duel(); print("duel OK")
     print("ALL OK")

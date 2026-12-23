@@ -4,3 +4,4 @@ bot.log
 .minigames_token
 stats.json
 muted.json
+dev_ids.json
