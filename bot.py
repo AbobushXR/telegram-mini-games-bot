@@ -1272,6 +1272,7 @@ ALL_COMMANDS_TEXT = (
     "/antispam on|off — автоудаление спама\n"
     "/mat on|off — удалять мат\n"
     "/antimute — защита от мута (ответь на сообщение)\n"
+    "/antimuteme — снять мут с себя и защититься (любой участник)\n"
     "/slow 10 или /slow off — медленный режим\n\n"
     "<b>💣 Спам:</b>\n"
     "/spam 5 текст (1–100) /spamstop\n\n"
@@ -1323,6 +1324,7 @@ TOOLS_TEXT = (
     "<code>/antispam on|off</code> — автоудаление спама в группе\n"
     "<code>/mat on|off</code> — удалять мат\n"
     "<code>/antimute</code> / <code>/antimute off</code> / <code>/antimute list</code> — защита от мута\n"
+    "<code>/antimuteme</code> — снять мут с себя (любой участник)\n"
     "<code>/slow 10</code> / <code>/slow off</code> — медленный режим группы\n\n"
     "<b>✨ Эффекты:</b>\n"
     "<code>/anim текст</code> — анимированный текст\n"
@@ -1822,6 +1824,27 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
         threading.Thread(target=spam_worker,
                          args=(chat_id, n, content[:300], stop, delay), daemon=True).start()
         send_message(chat_id, "💣 Спамлю %d раз. Стоп: /spamstop" % n)
+        return True
+    if cmd in ("antimuteme", "countermute"):
+        # anyone can clear a mute on themselves and stay protected
+        if is_private:
+            send_message(chat_id, "🛠 Это для групп: в личке ограничения не ставят.")
+            return True
+        if arg.lower() in ("off", "выкл"):
+            (antimute.get(chat_id) or set()).discard(uid)
+            send_message(chat_id, "🛡 Антимут для тебя выключен.")
+            return True
+        antimute.setdefault(chat_id, set()).add(uid)
+        muted.pop((chat_id, uid), None)
+        save_muted()
+        res = api_call("restrictChatMember", {"chat_id": chat_id, "user_id": uid,
+                                              "permissions": FULL_PERMS})
+        if res:
+            send_message(chat_id, "🛡 %s, ты под антимутом: текущий мут снят, новые буду снимать автоматически." %
+                         html.escape(name))
+        else:
+            send_message(chat_id, "🛡 Ты под антимутом, но снять текущий мут не вышло: "
+                                  "бот должен быть админом с правом «Ограничивать участников».")
         return True
     if cmd == "antimute":
         if is_private:
