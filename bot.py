@@ -1880,6 +1880,8 @@ def backrooms_frames(text):
 TEXT_EFFECTS = ("hack", "magic", "loading", "wave", "spoiler", "magnet", "pacman",
                 "roulette", "weather", "glitch", "typo", "selfdestruct", "walk", "3dwalk",
                 "backrooms")
+# commands whose own message is removed afterwards, leaving only the animation
+EFFECT_COMMANDS = set(TEXT_EFFECTS) | set(ANIMATIONS) | {"anim", "type", "typing", "rainbow"}
 
 
 def text_effect(cmd, content):
@@ -2702,6 +2704,8 @@ def handle_message(msg):
     if handle_dev_command(cmd, arg, text, chat_id, uid, name):
         return
     if handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
+        if cmd in EFFECT_COMMANDS:  # keep only the animation, drop the command
+            api_call("deleteMessage", {"chat_id": chat_id, "message_id": msg.get("message_id")})
         return
     if cmd == "start" and arg.startswith("D"):  # friend opened a duel invite link
         accept_duel(arg, chat_id, uid, name)
@@ -3309,6 +3313,9 @@ def handle_business_message(msg):
             send_message(chat_id, "🔊 Мут снят.", business=conn)
         return
     if cmd in ("anim", "type", "typing", "rainbow") or cmd in TEXT_EFFECTS or cmd in ANIMATIONS:
+        # drop the command message, keep only the animation
+        api_call("deleteBusinessMessages",
+                 {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
         content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
         if cmd in ANIMATIONS:
             threading.Thread(target=play_frames,

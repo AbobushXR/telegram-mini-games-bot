@@ -397,6 +397,27 @@ def test_co_devs():
     bot.DEV_ID = None
 
 
+def test_effect_command_deleted():
+    calls = []
+    orig = bot.api_call
+    bot.api_call = lambda m, p=None, timeout=35: calls.append((m, p)) or None
+    try:
+        bot.handle_message({"message_id": 42, "chat": {"id": 5, "type": "private"},
+                            "from": {"id": 1, "first_name": "Ann"}, "text": "/heart"})
+    finally:
+        bot.api_call = orig
+    assert any(m == "deleteMessage" and p and p.get("message_id") == 42 for m, p in calls)
+    calls.clear()
+    orig = bot.api_call
+    bot.api_call = lambda m, p=None, timeout=35: calls.append((m, p)) or None
+    try:
+        bot.handle_message({"message_id": 43, "chat": {"id": 5, "type": "private"},
+                            "from": {"id": 1, "first_name": "Ann"}, "text": "/ping"})
+    finally:
+        bot.api_call = orig
+    assert not any(m == "deleteMessage" and p and p.get("message_id") == 43 for m, p in calls)
+
+
 def test_secretary_instruction():
     bot.BOT_USERNAME = "MySuperGame2026_bot"
     t = bot.secretary_text()
@@ -505,6 +526,7 @@ if __name__ == "__main__":
     test_clear_chat(); print("clear chat OK")
     test_connect_group(); print("connect to group OK")
     test_secretary_instruction(); print("secretary instruction OK")
+    test_effect_command_deleted(); print("effect command cleanup OK")
     test_antimute_and_animations(); print("antimute + animations OK")
     test_duel(); print("duel OK")
     print("ALL OK")
