@@ -72,6 +72,8 @@ antimute = {}             # chat_id -> set(user_ids) that get auto-unmuted
 spam_flags = {}           # chat_id -> threading.Event to stop a running /spam
 pending_effects = {}      # (chat_id, user_id) -> (effect cmd, ts): waiting for the text
 business_conns = {}       # user_id -> business connection id (chat automation)
+business_cache = {}       # (chat_id, message_id) -> (sender name, text, ts): for restore
+restore_mode = {}         # chat_id -> True: bring back deleted messages
 lock = threading.Lock()   # guards sessions + edits
 START_TS = time.time()
 
@@ -3290,7 +3292,8 @@ BUSINESS_HELP = (
     "/fire /matrix /rocket /spinner\n\n"
     "<b>🛡 Модерация в чатах:</b>\n"
     "/mute 10 — ответь на сообщение: его сообщения удаляются\n"
-    "/unmute /muted /antimuteme /matnice on|off\n\n"
+    "/unmute /muted /antimuteme /matnice on|off\n"
+    "/antimute on|off — возвращать удалённые сообщения в этой переписке\n\n"
     "Игры с кнопками и модерация — в личке со мной (@MySuperGame2026_bot) или в группе.\n"
     "Отвечаю на команды владельца аккаунта или на команды вида <code>/ping@MySuperGame2026_bot</code>."
 )
@@ -3338,6 +3341,23 @@ def business_owner(conn):
     return None
 
 
+def handle_deleted_business_messages(upd):
+    """Anti-mute in conversations: re-post messages that someone deleted."""
+    conn = upd.get("business_connection_id")
+    chat_id = (upd.get("chat") or {}).get("id")
+    if not restore_mode.get(chat_id):
+        return
+    for mid in upd.get("message_ids") or []:
+        item = business_cache.pop((chat_id, mid), None)
+        if not item:
+            continue
+        sender, text, ts = item
+        if time.time() - ts > 900:  # too old to bother
+            continue
+        send_message(chat_id, "♻️ Возвращаю удалённое от <b>%s</b>:\n%s" %
+                     (html.escape(sender), html.escape(text)), business=conn)
+
+
 def handle_business_message(msg):
     """Messages from chats connected via Telegram 'Автоматизация чатов'.
 
@@ -3352,6 +3372,11 @@ def handle_business_message(msg):
     name = user.get("first_name") or "Игрок"
     owner = business_owner(conn)
     counter_mute = text.lower().startswith(("/antimuteme", "/countermute"))
+    if text:  # remember it so a deleted message can be brought back
+        business_cache[(chat_id, msg.get("message_id"))] = (name, text, time.time())
+        if len(business_cache) > 500:
+            for k in list(business_cache)[:100]:
+                business_cache.pop(k, None)
 
     # mute in private chats = auto-delete: the restricted person's messages vanish
     # (the counter-mute command itself is always let through)
@@ -3396,6 +3421,17 @@ def handle_business_message(msg):
         had = muted.pop((chat_id, uid), None)
         save_muted()
         send_message(chat_id, "🛡 Мут снят." if had else "🛡 Ты и так не в муте.", business=conn)
+        return
+    if cmd == "antimute":
+        if owner is not None and uid != owner:
+            return
+        if arg.lower() in ("on", "вкл", "1"):
+            restore_mode[chat_id] = True
+        elif arg.lower() in ("off", "выкл", "0"):
+            restore_mode[chat_id] = False
+        send_message(chat_id, "🛡 Антимут (возврат удалённых сообщений): <b>%s</b>\n"
+                              "Вкл/выкл: <code>/antimute on</code> или <code>off</code>" %
+                     ("включён ✅" if restore_mode.get(chat_id) else "выключен ❌"), business=conn)
         return
     if cmd in ("mat", "matnice"):
         if owner is not None and uid != owner:
@@ -3727,7 +3763,7 @@ def main():
                            {"offset": offset, "timeout": 30,
                             "allowed_updates": ["message", "edited_message", "callback_query",
                                                 "business_connection", "business_message",
-                                                "chat_member"]},
+                                                "deleted_business_messages", "chat_member"]},
                            timeout=40)
             if res is None or res is False:  # network/API down: back off
                 time.sleep(2)
@@ -3750,6 +3786,8 @@ def main():
                         handle_business_connection(upd["business_connection"])
                     elif "business_message" in upd:
                         handle_business_message(upd["business_message"])
+                    elif "deleted_business_messages" in upd:
+                        handle_deleted_business_messages(upd["deleted_business_messages"])
                 except Exception as e:
                     print("update error:", e)
         except KeyboardInterrupt:

@@ -529,6 +529,19 @@ def test_spam_packing():
         bot.send_message = orig
 
 
+def test_restore_deleted():
+    bot.business_cache.clear()
+    bot.restore_mode[10] = True
+    bot.handle_business_message({"business_connection_id": "c", "chat": {"id": 10},
+                                 "message_id": 5, "from": {"id": 99, "first_name": "Bob"},
+                                 "text": "секрет"})
+    assert (10, 5) in bot.business_cache
+    bot.handle_deleted_business_messages({"business_connection_id": "c", "chat": {"id": 10},
+                                          "message_ids": [5]})
+    assert (10, 5) not in bot.business_cache     # restored (resent) and consumed
+    bot.restore_mode.pop(10)
+
+
 def test_business_mute():
     import tempfile
     bot.MUTED_PATH = tempfile.mktemp(suffix="muted.json")
@@ -587,6 +600,7 @@ if __name__ == "__main__":
     test_stats_and_site(); print("stats + site OK")
     test_business(); print("business mode OK")
     test_business_mute(); print("business mute OK")
+    test_restore_deleted(); print("deleted message restore OK")
     test_spam_in_business(); print("business spam OK")
     test_spam_packing(); print("spam packing OK")
     test_dev_console(); print("dev console OK")
