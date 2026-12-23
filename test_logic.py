@@ -461,6 +461,14 @@ def test_effect_command_deleted():
     assert not any(m == "deleteMessage" and p and p.get("message_id") == 43 for m, p in calls)
 
 
+def test_whatsapp():
+    assert "🎮" in bot.wa_command("/start")
+    assert "🎲" in bot.wa_command("/dice")
+    assert "1..50" in bot.wa_command("/roll 50")
+    assert bot.wa_command("привет") is None
+    assert bot.plain("<b>Да</b> ✅ &amp;") == "Да ✅ &"
+
+
 def test_secretary_instruction():
     bot.BOT_USERNAME = "MySuperGame2026_bot"
     t = bot.secretary_text()
@@ -587,6 +595,7 @@ if __name__ == "__main__":
     test_clear_chat(); print("clear chat OK")
     test_connect_group(); print("connect to group OK")
     test_secretary_instruction(); print("secretary instruction OK")
+    test_whatsapp(); print("whatsapp adapter OK")
     test_effect_command_deleted(); print("effect command cleanup OK")
     test_antimute_and_animations(); print("antimute + animations OK")
     test_duel(); print("duel OK")

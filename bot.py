@@ -24,6 +24,7 @@ import re
 import ssl
 import threading
 import time
+import urllib.parse
 import urllib.request
 import uuid
 from collections import deque
@@ -3502,6 +3503,66 @@ def handle_business_message(msg):
         send_message(chat_id, reply, business=conn)
 
 
+# ---------------------------------------------------------------- WhatsApp (Meta Cloud API)
+
+WA_TOKEN = os.environ.get("WA_TOKEN", "").strip()
+WA_PHONE_ID = os.environ.get("WA_PHONE_ID", "").strip()
+WA_VERIFY = os.environ.get("WA_VERIFY", "minigames").strip()
+
+WA_HELP = (
+    "🎮 Мини-игры\n"
+    "/coin /dice /roll 100 /8ball вопрос\n"
+    "/choose a | b | c /rps камень /reverse текст /color текст\n"
+    "/joke /fact /quote /slot /rate текст /love Аня Боря /split A B C D\n"
+    "/calc 2+2 /password 16 /uuid /sha256 текст /base64 текст\n"
+    "/ping /uptime\n\n"
+    "Игры с кнопками (лабиринт, змейка, 3D и другие) есть в Telegram: @MySuperGame2026_bot"
+)
+
+
+def plain(text):
+    return html.unescape(re.sub(r"<[^>]+>", "", text))
+
+
+def wa_command(body):
+    """Text-only commands for WhatsApp (no buttons, no message editing there)."""
+    body = (body or "").strip()
+    if not body.startswith("/"):
+        return None
+    parts = body.split()
+    cmd = parts[0].split("@")[0].lower().lstrip("/")
+    arg = parts[1] if len(parts) > 1 else ""
+    if cmd in ("start", "help", "commands"):
+        return WA_HELP
+    return fun_command(cmd, arg, body)
+
+
+def wa_send(to, text):
+    if not (WA_TOKEN and WA_PHONE_ID):
+        print("[wa] not configured (WA_TOKEN / WA_PHONE_ID)")
+        return False
+    payload = {"messaging_product": "whatsapp", "to": to, "type": "text",
+               "text": {"body": plain(text)[:4000]}}
+    req = urllib.request.Request(
+        "https://graph.facebook.com/v20.0/%s/messages" % WA_PHONE_ID,
+        data=json.dumps(payload).encode(),
+        headers={"Authorization": "Bearer " + WA_TOKEN, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.status == 200
+    except Exception as e:
+        print("[wa]", e)
+        return False
+
+
+def wa_handle(msg):
+    sender = msg.get("from")
+    body = ((msg.get("text") or {}).get("body") or "")
+    reply = wa_command(body)
+    if reply and sender:
+        wa_send(sender, reply)
+
+
 # ---------------------------------------------------------------- health server (free hosts)
 
 SITE_HTML = """<!doctype html>
@@ -3557,6 +3618,16 @@ class HealthHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path.startswith("/whatsapp"):  # Meta webhook verification handshake
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            mode = (qs.get("hub.mode") or [""])[0]
+            token = (qs.get("hub.verify_token") or [""])[0]
+            challenge = (qs.get("hub.challenge") or [""])[0]
+            if mode == "subscribe" and token == WA_VERIFY:
+                self._send(challenge.encode(), "text/plain")
+            else:
+                self._send(b"verify failed", "text/plain")
+            return
         if self.path.startswith("/stats"):  # machine-readable numbers
             body = json.dumps({"users": len(stats["users"]),
                                "games": stats["games"]}).encode()
@@ -3568,6 +3639,28 @@ class HealthHandler(BaseHTTPRequestHandler):
         page = SITE_HTML.replace("{{USERS}}", str(len(stats["users"]))).replace(
             "{{GAMES}}", str(stats["games"]))
         self._send(page.encode("utf-8"), "text/html; charset=utf-8")
+
+    def do_POST(self):
+        if not self.path.startswith("/whatsapp"):  # WhatsApp Cloud API webhook
+            self.send_response(404)
+            self.end_headers()
+            return
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8") or "{}")
+        except Exception:
+            data = {}
+        try:
+            for entry in data.get("entry", []):
+                for change in entry.get("changes", []):
+                    value = change.get("value", {})
+                    for m in value.get("messages", []):
+                        if m.get("type") == "text":
+                            threading.Thread(target=wa_handle, args=(m,), daemon=True).start()
+        except Exception as e:
+            print("[wa] webhook error:", e)
+        self._send(b"OK", "text/plain")
 
     def log_message(self, *a):
         pass
