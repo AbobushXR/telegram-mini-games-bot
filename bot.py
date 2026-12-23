@@ -1437,7 +1437,7 @@ ALL_COMMANDS_TEXT = (
     "/fire /matrix /rocket /spinner\n\n"
     "<b>🎲 Развлечения:</b>\n"
     "/coin /dice /roll 100 /8ball вопрос\n"
-    "/choose a | b | c /rps камень /reverse текст\n"
+    "/choose a | b | c /rps камень /reverse текст /color текст\n"
     "/joke /fact /quote /slot /rate текст /love Аня Боря /split A B C D\n\n"
     "<b>🧰 Полезное:</b>\n"
     "/calc 2+2*10 /password 16 /uuid /sha256 текст\n"
@@ -1530,7 +1530,7 @@ TOOLS_TEXT = (
     "<code>/rainbow текст</code> — радужный текст\n\n"
     "<b>🎲 Развлечения:</b>\n"
     "<code>/coin</code> <code>/dice</code> <code>/roll 100</code> <code>/8ball вопрос</code>\n"
-    "<code>/choose a | b | c</code> <code>/rps камень</code> <code>/reverse текст</code>\n"
+    "<code>/choose a | b | c</code> <code>/rps камень</code> <code>/reverse текст</code> <code>/color текст</code>\n"
     "<code>/joke</code> <code>/fact</code> <code>/quote</code> <code>/slot</code>\n"
     "<code>/rate текст</code> <code>/love Аня Боря</code> <code>/split A B C D</code>\n\n"
     "<b>🧰 Полезное:</b>\n"
@@ -2189,6 +2189,17 @@ def fun_command(cmd, arg, text):
         if len(opts) < 2:
             return "Дай варианты: <code>/choose пицца | суши | бургер</code>"
         return "🤔 Я выбираю: <b>%s</b>" % html.escape(random.choice(opts))
+    if cmd in ("color", "colors", "cvet"):
+        if not rest:
+            return "Напиши: <code>/color Привет</code>"
+        squares = ["🟥", "🟧", "🟨", "🟩", "🟦", "🟪"]
+        out = []
+        for i, ch in enumerate(rest[:40]):
+            if ch.isspace():
+                out.append("\n")
+            else:
+                out.append(squares[i % len(squares)] + html.escape(ch))
+        return "".join(out)
     if cmd == "rps":
         moves = {"камень": "✊", "rock": "✊", "ножницы": "✌️", "scissors": "✌️",
                  "бумага": "✋", "paper": "✋"}

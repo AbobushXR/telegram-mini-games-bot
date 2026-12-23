@@ -199,6 +199,8 @@ def test_tools():
     assert "%" in bot.fun_command("love", "", "/love Аня Боря")
     assert "Команда 1" in bot.fun_command("split", "", "/split A B C D")
     assert "🧮" in bot.fun_command("calc", "", "/calc 2+2")
+    colored = bot.fun_command("color", "", "/color Привет")
+    assert "🟥П" in colored and "🟪т" in colored   # colourful letters
     # spam count is clamped to 1..100
     assert bot.clamp_count("0") == 1
     assert bot.clamp_count("500") == 100
