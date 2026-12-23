@@ -1277,6 +1277,7 @@ ALL_COMMANDS_TEXT = (
     "/spam 5 текст (1–100) /spamstop\n\n"
     "<b>✨ Эффекты:</b>\n"
     "/anim /type /heart /rainbow /hack /magic /loading\n"
+    "/wave /spoiler /magnet /pacman /roulette /weather /glitch /typo /selfdestruct\n"
     "/fire /matrix /rocket /spinner\n\n"
     "<b>🎲 Развлечения:</b>\n"
     "/coin /dice /roll 100 /8ball вопрос\n"
@@ -1329,6 +1330,9 @@ TOOLS_TEXT = (
     "<code>/hack текст</code> — «взлом»: символы превращаются в текст\n"
     "<code>/magic текст</code> — магия из сердца\n"
     "<code>/loading текст</code> — загрузка с прогресс-баром\n"
+    "<code>/wave текст</code> <code>/spoiler текст</code> <code>/magnet текст</code>\n"
+    "<code>/pacman текст</code> <code>/roulette текст</code> <code>/weather текст</code>\n"
+    "<code>/glitch текст</code> <code>/typo текст</code> <code>/selfdestruct текст</code>\n"
     "<code>/type текст</code> — анимация печатания\n"
     "<code>/heart</code> — разноцветное сердце\n"
     "<code>/rainbow текст</code> — радужный текст\n\n"
@@ -1637,14 +1641,103 @@ def magic_frames(text):
             html.escape(text)]
 
 
+def wave_frames(text):
+    chars = list(text)
+    frames = []
+    for k in range(len(chars)):
+        if chars[k].isspace():
+            continue
+        frames.append("".join(c.upper() if i == k else c for i, c in enumerate(chars)))
+    frames.append(text)
+    return frames
+
+
+def spoiler_frames(text):
+    n = len(text)
+    step = max(1, n // 8)
+    frames = []
+    for i in range(0, n + 1, step):
+        frames.append(html.escape(text[:i]) + "<tg-spoiler>" + html.escape(text[i:]) + "</tg-spoiler>")
+    frames.append(html.escape(text))
+    return frames
+
+
+def magnet_frames(text):
+    frames = [(" " * gap).join(text) for gap in (3, 2, 1)]
+    frames.append(text)
+    return frames
+
+
+def pacman_frames(text):
+    frames = ["·" * k + "ᗧ" + html.escape(text[k:]) for k in range(len(text) + 1)]
+    frames.append("ᗧ 🍒 " + html.escape(text))
+    return frames
+
+
+def roulette_frames(text):
+    reels = ["🍒", "🍋", "7️⃣", "💎", "⭐"]
+    frames = ["%s | %s | %s" % (random.choice(reels), random.choice(reels), random.choice(reels))
+              for _ in range(6)]
+    frames.append("7️⃣ | 7️⃣ | 7️⃣  🎉")
+    frames.append(html.escape(text))
+    return frames
+
+
+def weather_frames(text):
+    frames = ["%s\n%s" % (s, html.escape(text)) for s in ("☀️", "⛅", "🌥️", "🌧️", "⚡")]
+    frames.append("⚡\n<i>%s</i>" % html.escape(text))
+    frames.append("🌈 %s" % html.escape(text))
+    return frames
+
+
+def glitch_frames(text, n=5):
+    frames = []
+    for _ in range(n):
+        out = []
+        for ch in text:
+            if ch != " " and random.random() < 0.3:
+                out.append(random.choice(GLITCH_CHARS))
+            else:
+                out.append(html.escape(ch))
+        frames.append("".join(out))
+    frames.append(html.escape(text))
+    return frames
+
+
+def typo_frames(text):
+    wrong = "Я тебя ненави"
+    frames = [wrong + "▒"]
+    for i in range(len(wrong) - 1, -1, -1):
+        frames.append(wrong[:i] + "▒")
+    step = max(1, len(text) // 8)
+    for i in range(step, len(text), step):
+        frames.append(html.escape(text[:i]) + "▒")
+    frames.append(html.escape(text))
+    return frames
+
+
+def selfdestruct_frames(text):
+    return ["%s\n💣 Сообщение удалится через: %d..." % (html.escape(text), n)
+            for n in (3, 2, 1)]
+
+
+TEXT_EFFECTS = ("hack", "magic", "loading", "wave", "spoiler", "magnet", "pacman",
+                "roulette", "weather", "glitch", "typo", "selfdestruct")
+
+
 def text_effect(cmd, content):
-    """Frames + delay for /hack, /magic, /loading (None if not one of them)."""
-    if cmd == "hack":
-        return hack_frames(content), 0.6
-    if cmd == "magic":
-        return magic_frames(content), 0.8
-    if cmd == "loading":
-        return loading_frames(content), 0.35
+    """(frames, delay, delete_at_end) for text effects, None if not one of them."""
+    table = {"hack": (hack_frames, 0.6), "magic": (magic_frames, 0.8),
+             "loading": (loading_frames, 0.35), "wave": (wave_frames, 0.5),
+             "spoiler": (spoiler_frames, 0.6), "magnet": (magnet_frames, 0.6),
+             "pacman": (pacman_frames, 0.5), "roulette": (roulette_frames, 0.4),
+             "weather": (weather_frames, 0.8), "glitch": (glitch_frames, 0.5),
+             "typo": (typo_frames, 0.4)}
+    if cmd == "selfdestruct":
+        return selfdestruct_frames(content), 1.0, True
+    if cmd in table:
+        fn, delay = table[cmd]
+        return fn(content), delay, False
     return None
 
 
@@ -1657,7 +1750,7 @@ def rainbow_frames(text, max_frames=6):
             for k in range(max_frames)]
 
 
-def play_frames(chat_id, frames, delay=0.8, business=None):
+def play_frames(chat_id, frames, delay=0.8, business=None, final_delete=False):
     if not frames:
         return
     res = send_message(chat_id, frames[0], business=business)
@@ -1667,6 +1760,13 @@ def play_frames(chat_id, frames, delay=0.8, business=None):
     for f in frames[1:]:
         time.sleep(delay)
         edit_message(chat_id, mid, f, business=business)
+    if final_delete:
+        time.sleep(delay)
+        if business:
+            api_call("deleteBusinessMessages",
+                     {"business_connection_id": business, "message_ids": [mid]})
+        else:
+            delete_message(chat_id, mid)
 
 
 def play_countdown(chat_id, n):
@@ -2021,13 +2121,14 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
     if cmd in ANIMATIONS:
         threading.Thread(target=play_frames, args=(chat_id, ANIMATIONS[cmd]()), daemon=True).start()
         return True
-    if cmd in ("hack", "magic", "loading"):
+    if cmd in TEXT_EFFECTS:
         content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
         if not content:
             send_message(chat_id, "Напиши так: <code>/%s текст</code>" % cmd)
         else:
-            frames, delay = text_effect(cmd, content[:80])
-            threading.Thread(target=play_frames, args=(chat_id, frames, delay), daemon=True).start()
+            frames, delay, delete_at_end = text_effect(cmd, content[:80])
+            threading.Thread(target=play_frames, args=(chat_id, frames, delay),
+                             kwargs={"final_delete": delete_at_end}, daemon=True).start()
         return True
     if cmd == "rainbow":
         content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
@@ -2481,6 +2582,7 @@ BUSINESS_HELP = (
     "/joke /fact /quote /slot /rate текст /love Аня Боря /split A B C D\n"
     "/calc 2+2 /password 16 /uuid /sha256 текст /base64 текст\n"
     "/anim /type /heart /rainbow /hack /magic /loading\n"
+    "/wave /spoiler /magnet /pacman /roulette /weather /glitch /typo /selfdestruct\n"
     "/fire /matrix /rocket /spinner\n\n"
     "<b>🛡 Модерация в чатах:</b>\n"
     "/mute 10 — ответь на сообщение: его сообщения удаляются\n"
@@ -2609,7 +2711,7 @@ def handle_business_message(msg):
             save_muted()
             send_message(chat_id, "🔊 Мут снят.", business=conn)
         return
-    if cmd in ("anim", "type", "typing", "rainbow", "hack", "magic", "loading") or cmd in ANIMATIONS:
+    if cmd in ("anim", "type", "typing", "rainbow") or cmd in TEXT_EFFECTS or cmd in ANIMATIONS:
         content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
         if cmd in ANIMATIONS:
             threading.Thread(target=play_frames,
@@ -2625,7 +2727,8 @@ def handle_business_message(msg):
         eff = text_effect(cmd, content[:80])
         if eff:
             threading.Thread(target=play_frames,
-                             args=(chat_id, eff[0], eff[1], conn), daemon=True).start()
+                             args=(chat_id, eff[0], eff[1], conn),
+                             kwargs={"final_delete": eff[2]}, daemon=True).start()
             return
         worker = play_animation if cmd == "anim" else play_typing
         threading.Thread(target=worker, args=(chat_id, content[:120], conn), daemon=True).start()

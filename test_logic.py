@@ -180,6 +180,10 @@ def test_tools():
     assert "100%" in ld[-2] and ld[-1] == "Готово"
     mg = bot.magic_frames("Привет")
     assert mg[-1] == "Привет" and any("❤️" in f for f in mg)
+    for cmd in bot.TEXT_EFFECTS:  # every text effect produces frames
+        eff = bot.text_effect(cmd, "Привет")
+        assert eff and eff[0] and isinstance(eff[2], bool), cmd
+    assert bot.text_effect("nope", "x") is None
     rf = bot.rainbow_frames("привет")
     assert rf and "🔴п" in rf[0] and "🔵" in rf[1]
     # mat filter
