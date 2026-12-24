@@ -239,6 +239,8 @@ def test_tools():
     assert "fx:heart" in fx and "fxp:anim" in fx
     for cb in [b["callback_data"] for row in bot.fun_keyboard()["inline_keyboard"]
                for b in row if b["callback_data"].startswith("fun:")]:
+        if cb in ("fun:riddle", "fun:daily"):  # handled by the callback itself, not fun_command
+            continue
         assert bot.fun_command(cb.split(":", 1)[1], "", ""), cb
     # pressing an effect button then sending text runs the effect once
     bot.pending_effects[(1, 2)] = ("hack", time.time())
@@ -627,6 +629,55 @@ def test_tts():
     assert calls and calls[0][1] == "привет" and calls[0][2] == "ru-RU-DmitryNeural"
 
 
+def test_big_additions():
+    # 2048 sliding/merging
+    board = [[2, 2, 0, 0], [0, 0, 0, 0], [4, 0, 4, 0], [0, 0, 0, 0]]
+    nb, gained, moved = bot.move2048(board, "left")
+    assert moved and nb[0] == [4, 0, 0, 0] and nb[2] == [8, 0, 0, 0] and gained == 12
+    # hangman + mines prepare/render
+    s = bot.make_session(1, "hangman", 1, "Ann")
+    bot.prepare_game(s)
+    assert s["hg_word"] in bot.HANGMAN_WORDS and "Виселица" in bot.render_hangman(s)
+    s2 = bot.make_session(2, "mines", 1, "Ann")
+    bot.prepare_game(s2)
+    assert len(s2["ms_mines"]) == 5 and "Сапёр" in bot.render_mines(s2)
+    # XP + achievements + top
+    bot.xp_map[42] = 90
+    bot.user_names[42] = "Tester"
+    earned = bot.award_xp(1, 42, "Tester", 20, win=True)
+    assert bot.xp_map[42] == 110 and any("100 XP" in e for e in earned)
+    assert "Tester" in bot.top_text()
+    # daily bonus once per day
+    bot.last_daily[43] = time.time()
+    assert "уже получен" in bot.daily_reply(1, 43, "Ann")
+    bot.last_daily[43] = time.time() - 90000
+    assert "+50 XP" in bot.daily_reply(1, 43, "Ann")
+    # guess-the-number
+    bot.guess_state[(1, 9)] = {"secret": 50, "tries": 0}
+    assert "больше" in bot.guess_try(1, 9, 25)
+    assert "Угадал" in bot.guess_try(1, 9, 50)
+    assert (1, 9) not in bot.guess_state
+    # triggers
+    bot.triggers[9] = {"привет": "и тебе привет"}
+    bot.trigger_last[9] = 0
+    assert bot.trigger_reply(9, "ну привет всем") == "и тебе привет"
+    assert bot.trigger_reply(9, "привет") is None  # throttled
+    bot.triggers.pop(9)
+    # meme / ascii art (needs Pillow; skipped where unavailable)
+    try:
+        from PIL import Image
+    except ImportError:
+        return
+    import io
+    img = Image.new("RGB", (160, 120), (200, 30, 30))
+    buf = io.BytesIO()
+    img.save(buf, "JPEG")
+    art = bot.photo_to_ascii(buf.getvalue(), width=20)
+    assert len(art.splitlines()) >= 5
+    meme = bot.make_meme(buf.getvalue(), "верх", "низ")
+    assert meme[:2] == b"\xff\xd8"
+
+
 def test_secretary_instruction():
     bot.BOT_USERNAME = "MySuperGame2026_bot"
     t = bot.secretary_text()
@@ -800,6 +851,7 @@ if __name__ == "__main__":
     test_clear_chat(); print("clear chat OK")
     test_connect_group(); print("connect to group OK")
     test_secretary_instruction(); print("secretary instruction OK")
+    test_big_additions(); print("big additions OK")
     test_tts(); print("text-to-speech OK")
     test_whatsapp(); print("whatsapp adapter OK")
     test_effect_command_deleted(); print("effect command cleanup OK")

@@ -74,6 +74,29 @@ mat_filter = {}           # chat_id -> True when bad words are deleted
 matnice = {}              # chat_id -> True when bad words are answered nicely
 mat_warned = {}           # (chat_id, user_id) -> ts of last warning
 antimute = {}             # chat_id -> set(user_ids) that get auto-unmuted
+warns = {}                # (chat_id, user_id) -> count (3 = auto-mute)
+link_filter = set()       # chat_ids deleting links from non-admins
+captcha_on = set()        # chat_ids with new-member captcha
+captcha_pending = set()   # (chat_id, user_id) waiting for the captcha button
+rules_map = {}            # chat_id -> rules text
+triggers = {}             # chat_id -> {word: reply}
+trigger_last = {}         # chat_id -> ts
+away_map = {}             # chat_id -> auto-reply text (business chats)
+away_last = {}            # chat_id -> ts
+greeting_map = {}         # chat_id -> greeting text (business chats)
+seen_business = set()     # (chat_id, user_id) already greeted/seen
+
+
+def trigger_reply(chat_id, text):
+    now = time.time()
+    if now - trigger_last.get(chat_id, 0) < 5:
+        return None
+    low = (text or "").lower()
+    for word, reply in (triggers.get(chat_id) or {}).items():
+        if word and word in low:
+            trigger_last[chat_id] = now
+            return reply
+    return None
 spam_flags = {}           # chat_id -> threading.Event to stop a running /spam
 pending_effects = {}      # (chat_id, user_id) -> (effect cmd, ts): waiting for the text
 business_conns = {}       # user_id -> business connection id (chat automation)
@@ -168,6 +191,76 @@ def touch_stats(uid=None, game=False):
         changed = True
     if changed:
         save_stats()
+
+
+# ---- XP / wins / daily bonus (in memory only, like the user list)
+xp_map = {}               # user_id -> xp
+wins_map = {}             # user_id -> wins
+last_daily = {}           # user_id -> ts
+ACHIEVEMENTS = [(1, "🏅 Первая победа"), (10, "🏆 10 побед"),
+                ("xp100", "⭐ 100 XP"), ("xp500", "🌟 500 XP"), ("xp1000", "💎 1000 XP")]
+
+
+def award_xp(chat_id, uid, name, amount, win=False, business=None):
+    before_xp, before_wins = xp_map.get(uid, 0), wins_map.get(uid, 0)
+    xp_map[uid] = before_xp + amount
+    if win:
+        wins_map[uid] = before_wins + 1
+    earned = []
+    for key, label in ACHIEVEMENTS:
+        if key == "xp100" and before_xp < 100 <= xp_map[uid]:
+            earned.append(label)
+        elif key == "xp500" and before_xp < 500 <= xp_map[uid]:
+            earned.append(label)
+        elif key == "xp1000" and before_xp < 1000 <= xp_map[uid]:
+            earned.append(label)
+        elif isinstance(key, int) and before_wins < key <= wins_map.get(uid, 0):
+            earned.append(label)
+    for label in earned:
+        send_message(chat_id, "🎖 Достижение у <b>%s</b>: %s" % (html.escape(name), label),
+                     business=business)
+    return earned
+
+
+guess_state = {}          # (chat_id, uid) -> {"secret", "tries"}
+riddle_state = {}         # chat_id -> (question, answer)
+
+
+def guess_try(chat_id, uid, value, business=None):
+    st = guess_state.get((chat_id, uid))
+    if not st:
+        return None
+    st["tries"] += 1
+    if value == st["secret"]:
+        tries = st["tries"]
+        guess_state.pop((chat_id, uid), None)
+        award_xp(chat_id, uid, user_names.get(uid, "Игрок"), 20, win=True, business=business)
+        return "🎉 Угадал число %d с %d попытки! +20 XP" % (value, tries)
+    return "🔢 Загадал больше. Попыток: %d" % st["tries"] if value < st["secret"] else \
+        "🔢 Загадал меньше. Попыток: %d" % st["tries"]
+
+
+def daily_reply(chat_id, uid, name, business=None):
+    now = time.time()
+    left = 86400 - (now - last_daily.get(uid, 0))
+    if left > 0:
+        return "🎁 Бонус уже получен. Следующий через %d ч." % int(left // 3600 + 1)
+    last_daily[uid] = now
+    award_xp(chat_id, uid, name, 50, business=business)
+    return "🎁 Ежедневный бонус: +50 XP!"
+
+
+def top_text():
+    if not xp_map:
+        return "🏆 Рейтинг пуст. Сыграй в игру: /games"
+    rows = sorted(xp_map.items(), key=lambda kv: -kv[1])[:10]
+    lines = ["🏆 <b>Топ игроков</b>"]
+    medals = ["🥇", "🥈", "🥉"]
+    for i, (uid, xp) in enumerate(rows, 1):
+        medal = medals[i - 1] if i <= len(medals) else "%d." % i
+        lines.append("%s %s — %d XP, побед: %d" %
+                     (medal, html.escape(user_names.get(uid, "Игрок %s" % uid)), xp, wins_map.get(uid, 0)))
+    return "\n".join(lines)
 
 PLAYER_EMOJI = ["🔴", "🔵", "🟢", "🟠", "🟣", "🟡", "⚫", "⚪"]
 PLAYER_LETTER = "ABCDEFGH"
@@ -321,7 +414,7 @@ def kb(rows):
     if prank_text:  # 😈 prank mode: every button says the prank text
         rows = [[dict(b, text=prank_text[:64])
                  if ("callback_data" in b and b["callback_data"] != "noop"
-                     and not b["callback_data"].startswith("dev"))
+                     and not b["callback_data"].startswith(("dev", "captcha:", "shakal_lvl:")))
                  else b for b in row] for row in rows]
     return {"inline_keyboard": rows}
 
@@ -376,12 +469,16 @@ GAME_TITLES = {
     "snake": ("🐍 Змейка-арена", "Собирай ✦, расти и не врезайся в стены и чужие хвосты. Последний живой выигрывает!"),
     "ttt": ("⭕ Крестики-нолики", "3×3, ходы по очереди. В группе играют первые двое, в личке соло — против бота."),
     "pacman": ("🎮 Пакман", "Ходи по карте стрелками, собирай буквы своего текста и убегай от призрака G. Кто съест больше букв?"),
+    "hangman": ("🔤 Виселица", "Угадывайте слово по буквам кнопками. 6 ошибок — и слово прячется."),
+    "mines": ("💣 Сапёр", "Открывай клетки кнопками и не попади на мину. Все безопасные клетки — победа!"),
+    "g2048": ("2️⃣2️⃣ 2048", "Стрелками сливай одинаковые числа. Дойди до 2048!"),
     "tunnel": ("🕹 3D Тоннель", "Уклоняйся от блоков, летящих навстречу. У каждого 3 ❤️. Живучий выигрывает!"),
     "race": ("🏎 3D Гонка", "Дорога уходит вдаль: меняй полосу ⬅➡ и уклоняйся от препятствий. 3 ❤️. Кто продержится дольше?"),
     "maze3d": ("👁 3D Лабиринт", "Вид от первого лица: ⬆ вперёд, ⬇ назад, ⬅➡ повернуться. Кто первым найдёт выход?"),
 }
 
-GAME_ORDER = ["maze", "snail", "react", "snake", "ttt", "pacman", "tunnel", "race", "maze3d"]
+GAME_ORDER = ["maze", "snail", "react", "snake", "ttt", "pacman", "hangman", "mines", "g2048",
+              "tunnel", "race", "maze3d"]
 THREE_D_GAMES = ("tunnel", "race", "maze3d")
 
 
@@ -472,6 +569,18 @@ def playing_keyboard(sess):
         return arrows_kb("snake")
     if g == "pacman":
         return arrows_kb("pm")
+    if g == "hangman":
+        rows = []
+        letters = list(ALPHABET)
+        for i in range(0, len(letters), 6):
+            rows.append([btn(ch if ch not in (sess.get("hg_guessed") or set()) else "·",
+                             "hg:" + ch) for ch in letters[i:i + 6]])
+        rows.append([btn("❌ Отмена", "cancel")])
+        return kb(rows)
+    if g == "mines":
+        return mines_keyboard(sess)
+    if g == "g2048":
+        return arrows_kb("g2048")
     if g == "react":
         return kb([[btn("⚡ ЖМИ!", "react:tap")], [btn("❌ Отмена", "cancel")]])
     return ttt_keyboard(sess)
@@ -933,6 +1042,151 @@ def render_pacman(sess):
             "Собирай буквы, G — призрак!\n%s" % (elapsed, html.escape(board), "\n".join(lines)))
 
 
+# ---------------------------------------------------------------- HANGMAN
+
+HANGMAN_WORDS = ["СНЕЖИНКА", "АНАНАС", "БАНАН", "КОСМОНАВТ", "ТЕЛЕГРАМ", "ПИЦЦА",
+                 "ДРАКОН", "ЗИМА", "ЛЕТО", "ГРОМ", "РАДУГА", "САМОЛЁТ", "ПОЕЗД",
+                 "КОШКА", "МЫШЬ", "ФУТБОЛ", "ШАХМАТЫ", "КНИГА", "ОКЕАН", "ГОРА"]
+GALLOWS = [
+    "  ____\n  |  |\n     |\n     |\n     |\n  ___|___",
+    "  ____\n  |  |\n  O  |\n     |\n     |\n  ___|___",
+    "  ____\n  |  |\n  O  |\n  |  |\n     |\n  ___|___",
+    "  ____\n  |  |\n  O  |\n /|  |\n     |\n  ___|___",
+    "  ____\n  |  |\n  O  |\n /|\\ |\n     |\n  ___|___",
+    "  ____\n  |  |\n  O  |\n /|\\ |\n /   |\n  ___|___",
+    "  ____\n  |  |\n  O  |\n /|\\ |\n / \\ |\n  ___|___",
+]
+ALPHABET = "АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЭЮЯ"
+
+
+def render_hangman(sess):
+    word = sess.get("hg_word") or ""
+    guessed = sess.get("hg_guessed") or set()
+    pattern = " ".join(ch if ch in guessed else "·" for ch in word)
+    missed = " ".join(sorted(c for c in guessed if c not in word))
+    return ("<b>🔤 Виселица</b>  ошибок: %d/6\n<pre>%s</pre>\n"
+            "<b>%s</b>\nНеверно: %s" %
+            (sess.get("hg_wrong", 0), html.escape(GALLOWS[min(sess.get("hg_wrong", 0), 6)]),
+             html.escape(pattern), html.escape(missed or "—")))
+
+
+# ---------------------------------------------------------------- MINESWEEPER
+
+MS_W, MS_H, MS_MINES = 5, 5, 5
+
+
+def ms_number(sess, x, y):
+    return sum(1 for dx in (-1, 0, 1) for dy in (-1, 0, 1)
+               if (x + dx, y + dy) in (sess.get("ms_mines") or set()))
+
+
+def render_mines(sess):
+    opened = sess.get("ms_opened") or set()
+    finished = sess["stage"] == "finished"
+    rows = []
+    for y in range(MS_H):
+        row = []
+        for x in range(MS_W):
+            if (x, y) in opened:
+                row.append("💥" if (x, y) in (sess.get("ms_mines") or set()) else str(ms_number(sess, x, y)))
+            elif finished and (x, y) in (sess.get("ms_mines") or set()):
+                row.append("💣")
+            else:
+                row.append("⬛")
+        rows.append("".join(row))
+    left = MS_W * MS_H - MS_MINES - len(opened - (sess.get("ms_mines") or set()))
+    return ("<b>💣 Сапёр</b>  осталось клеток: %d\n<pre>%s</pre>\n"
+            "Жми клетки кнопками ниже." % (max(left, 0), html.escape("\n".join(rows))))
+
+
+def mines_keyboard(sess):
+    opened = sess.get("ms_opened") or set()
+    finished = sess["stage"] == "finished"
+    rows = []
+    for y in range(MS_H):
+        row = []
+        for x in range(MS_W):
+            if (x, y) in opened:
+                t = "💥" if (x, y) in (sess.get("ms_mines") or set()) else str(ms_number(sess, x, y))
+            elif finished and (x, y) in (sess.get("ms_mines") or set()):
+                t = "💣"
+            else:
+                t = "⬛"
+            row.append(btn(t, "ms:%d" % (y * MS_W + x)))
+        rows.append(row)
+    rows.append([btn("❌ Отмена", "cancel")])
+    return kb(rows)
+
+
+# ---------------------------------------------------------------- 2048
+
+def _slide2048(line):
+    tiles = [v for v in line if v]
+    out, gained = [], 0
+    i = 0
+    while i < len(tiles):
+        if i + 1 < len(tiles) and tiles[i] == tiles[i + 1]:
+            out.append(tiles[i] * 2)
+            gained += tiles[i] * 2
+            i += 2
+        else:
+            out.append(tiles[i])
+            i += 1
+    return out + [0] * (len(line) - len(out)), gained
+
+
+def move2048(board, direction):
+    def lines():
+        if direction == "left":
+            return [row[:] for row in board], lambda ls: ls
+        if direction == "right":
+            return [row[::-1] for row in board], lambda ls: [r[::-1] for r in ls]
+        if direction == "up":
+            return [[board[y][x] for y in range(4)] for x in range(4)], \
+                   lambda ls: [[ls[x][y] for x in range(4)] for y in range(4)]
+        return [[board[y][x] for y in range(3, -1, -1)] for x in range(4)], \
+               lambda ls: [[ls[x][3 - y] for x in range(4)] for y in range(4)]
+
+    src, restore = lines()
+    gained, moved_lines = 0, []
+    for line in src:
+        nl, g = _slide2048(line)
+        gained += g
+        moved_lines.append(nl)
+    new_board = restore(moved_lines)
+    return new_board, gained, new_board != board
+
+
+def spawn2048(board):
+    empty = [(x, y) for y in range(4) for x in range(4) if not board[y][x]]
+    if empty:
+        x, y = random.choice(empty)
+        board[y][x] = 2 if random.random() < 0.9 else 4
+    return board
+
+
+def has_moves2048(board):
+    for y in range(4):
+        for x in range(4):
+            if not board[y][x]:
+                return True
+            if x < 3 and board[y][x] == board[y][x + 1]:
+                return True
+            if y < 3 and board[y][x] == board[y + 1][x]:
+                return True
+    return False
+
+
+def render_g2048(sess):
+    board = sess.get("board2048") or [[0] * 4 for _ in range(4)]
+    rows = [" ".join("%4d" % v if v else "   ·" for v in row) for row in board]
+    lines = []
+    for p in sorted(sess["players"].values(), key=lambda p: -p["score"]):
+        lines.append("%s %s — очков: %d" % (p["emoji"], html.escape(p["name"]), p["score"]))
+    return ("<b>2️⃣2️⃣ 2048</b>\n<pre>%s</pre>\n%s" %
+            (html.escape("\n".join(rows)), "\n".join(lines)))
+
+
 # ---------------------------------------------------------------- REACTION
 
 def render_react(sess):
@@ -1083,6 +1337,9 @@ RANKING = {
     "snake": snake_ranking,
     "pacman": lambda s: sorted(s["players"].values(),
                                key=lambda p: (p["alive"], p["score"]), reverse=True),
+    "hangman": lambda s: list(s["players"].values()),
+    "mines": lambda s: list(s["players"].values()),
+    "g2048": lambda s: sorted(s["players"].values(), key=lambda p: -p["score"]),
     "react": react_ranking,
     "ttt": lambda s: list(s["players"].values()),
 }
@@ -1104,6 +1361,12 @@ def render_playing(sess):
         return render_snake(sess), playing_keyboard(sess)
     if g == "pacman":
         return render_pacman(sess), playing_keyboard(sess)
+    if g == "hangman":
+        return render_hangman(sess), playing_keyboard(sess)
+    if g == "mines":
+        return render_mines(sess), playing_keyboard(sess)
+    if g == "g2048":
+        return render_g2048(sess), playing_keyboard(sess)
     if g == "react":
         return render_react(sess), playing_keyboard(sess)
     return render_ttt(sess), playing_keyboard(sess)
@@ -1111,7 +1374,9 @@ def render_playing(sess):
 
 def render_finished(sess, winner):
     text, _ = render_playing(sess)
-    if sess["game"] == "ttt" and sess.get("ttt_result"):
+    if sess.get("hg_result") or sess.get("ms_result"):
+        head = sess.get("hg_result") or sess.get("ms_result")
+    elif sess["game"] == "ttt" and sess.get("ttt_result"):
         head = sess["ttt_result"]
     elif winner:
         head = "🏆 <b>Победил %s %s!</b>" % (winner["emoji"], html.escape(winner["name"]))
@@ -1170,9 +1435,19 @@ def finish_game(sess):
     if sess["stage"] == "finished":
         return
     sess["stage"] = "finished"
-    if sess.get("winner") is None:
-        ranked = RANKING[sess["game"]](sess)
+    ranked = RANKING[sess["game"]](sess) if sess["game"] in RANKING else []
+    explicit = sess.get("winner")
+    if sess.get("hg_result") or sess.get("ms_result"):
+        sess["winner"] = None
+    elif explicit is None:
         sess["winner"] = ranked[0] if ranked else None
+    winner = sess.get("winner")
+    business = sess.get("business")
+    for p in sess["players"].values():
+        award_xp(sess["chat_id"], p["id"], p["name"], 10,
+                 win=(winner is not None and p["id"] == winner["id"]), business=business)
+    if winner is not None and sess["game"] != "ttt":
+        award_xp(sess["chat_id"], winner["id"], winner["name"], 15, business=business)
     update_message(sess, force=True)
 
 
@@ -1235,6 +1510,8 @@ def prepare_game(sess):
     sess["react_ready"] = False
     sess["react_signal_ts"] = 0.0
     sess["ttt_result"] = None
+    sess["hg_result"] = None
+    sess["ms_result"] = None
     for p in sess["players"].values():
         p["x"], p["y"], p["moves"], p["dir"] = 1, 1, 0, 0
         p["pos"], p["taps"], p["last_tap"] = 0, 0, 0.0
@@ -1243,6 +1520,7 @@ def prepare_game(sess):
         p["rx"], p["dist"] = 0, 0
         p["body"], p["sdir"], p["score"] = [], (1, 0), 0
         p["react"], p["early"] = None, False
+        p["collected"] = ""
     if g in ("maze", "maze3d"):
         w, h = (MAZE_W, MAZE_H) if g == "maze" else (M3D_W, M3D_H)
         sess["walls"] = gen_maze(w, h)
@@ -1271,6 +1549,18 @@ def prepare_game(sess):
         sess["walls"][cy][cx] = False
         sess["pm_ghosts"] = [[cx, cy]]
         sess["pm_pellets"] = pellets
+    elif g == "hangman":
+        sess["hg_word"] = random.choice(HANGMAN_WORDS)
+        sess["hg_guessed"] = set()
+        sess["hg_wrong"] = 0
+    elif g == "mines":
+        cells = [(x, y) for y in range(MS_H) for x in range(MS_W) if (x, y) != (2, 2)]
+        sess["ms_mines"] = set(random.sample(cells, MS_MINES))
+        sess["ms_opened"] = set()
+    elif g == "g2048":
+        sess["board2048"] = [[0] * 4 for _ in range(4)]
+        spawn2048(sess["board2048"])
+        spawn2048(sess["board2048"])
     elif g == "snake":
         occupied = set()
         for p in sess["players"].values():
@@ -1448,7 +1738,8 @@ ALL_COMMANDS_TEXT = (
     "<b>📜 Все команды</b>\n\n"
     "<b>🎮 Игры (группа или личка):</b>\n"
     "/games — меню игр\n"
-    "/maze /snail /react /snake /ttt /pacman /ascii3d /race /maze3d\n"
+    "/maze /snail /react /snake /ttt /pacman /hangman /mines /g2048 /ascii3d /race /maze3d\n"
+    "/guess /riddle /answer /truth /dare /daily /top\n"
     "/stop — отменить текущую игру\n\n"
     "<b>👥 Дуэль с другом в личке (1 на 1):</b>\n"
     "/duo или /duel — выбрать игру и получить ссылку-приглашение\n"
@@ -1476,7 +1767,9 @@ ALL_COMMANDS_TEXT = (
     "<b>🧰 Полезное:</b>\n"
     "/calc 2+2*10 /password 16 /uuid /sha256 текст\n"
     "/base64 текст /unbase64 ...\n"
-    "/poll Вопрос | a | b /remind 5 купить хлеб /countdown 3\n\n"
+    "/poll Вопрос | a | b /remind 5 купить хлеб /countdown 3\n"
+    "/ai вопрос /aiimage картинка\n"
+    "/gif 5 /speed 2 /rvideo /sticker /shakalimg /asciiimg /meme top|bottom\n\n"
     "<b>ℹ️ Инфо:</b>\n"
     "/id /ping /uptime /tools /commands /help\n"
     "/dev — консоль разработчика (только для владельца бота)\n"
@@ -1493,6 +1786,7 @@ def menu_keyboard():
         [btn("🌀 Лабиринт", "game:maze"), btn("🐌 Улитки", "game:snail")],
         [btn("🎯 Реакция", "game:react"), btn("🐍 Змейка", "game:snake")],
         [btn("⭕ Крестики-нолики", "game:ttt"), btn("🎮 Пакман", "game:pacman")],
+        [btn("🔤 Виселица", "game:hangman"), btn("💣 Сапёр", "game:mines"), btn("2️⃣ 2048", "game:g2048")],
         [btn("── 3D игры ──", "noop")],
         [btn("🕹 3D Тоннель", "game:tunnel"), btn("🏎 3D Гонка", "game:race")],
         [btn("👁 3D Лабиринт", "game:maze3d")],
@@ -1518,6 +1812,9 @@ def fun_keyboard():
         [btn("🪙 Монетка", "fun:coin"), btn("🎲 Кубик", "fun:dice"), btn("🎯 1–100", "fun:roll")],
         [btn("🎰 Слот", "fun:slot"), btn("😂 Шутка", "fun:joke"), btn("🧠 Факт", "fun:fact")],
         [btn("💬 Цитата", "fun:quote"), btn("🏓 Пинг", "fun:ping")],
+        [btn("🤫 Правда", "fun:truth"), btn("😈 Действие", "fun:dare"), btn("🧩 Загадка", "fun:riddle")],
+        [btn("🏆 Топ игроков", "fun:top"), btn("🎁 Ежедневно", "fun:daily")],
+        [btn("🤖 Нейросеть", "fxp:ai"), btn("🎨 Картинка (ИИ)", "fxp:aiimage")],
         [btn("◀️ В меню", "menu")],
     ])
 
@@ -1575,6 +1872,8 @@ TOOLS_TEXT = (
     "<code>/calc 2+2*10</code> <code>/password 16</code> <code>/uuid</code>\n"
     "<code>/sha256 текст</code> <code>/base64 текст</code> <code>/unbase64 ...</code>\n"
     "<code>/poll Вопрос | a | b</code> <code>/remind 5 купить хлеб</code>\n"
+    "<code>/ai вопрос</code> <code>/aiimage картинка</code>\n"
+    "<code>/gif 5</code> <code>/speed 2</code> <code>/rvideo</code> <code>/sticker</code> <code>/meme top|bottom</code>\n"
     "<code>/countdown 3</code>\n\n"
     "<b>ℹ️ Инфо:</b>\n"
     "<code>/id</code> <code>/ping</code> <code>/uptime</code>\n\n"
@@ -1594,6 +1893,8 @@ def duel_menu_keyboard():
         [btn("🌀 Лабиринт 1 на 1", "duelgame:maze"), btn("🐌 Улитки 1 на 1", "duelgame:snail")],
         [btn("🎯 Реакция 1 на 1", "duelgame:react"), btn("🐍 Змейка 1 на 1", "duelgame:snake")],
         [btn("⭕ Крестики-нолики 1 на 1", "duelgame:ttt"), btn("🎮 Пакман 1 на 1", "duelgame:pacman")],
+        [btn("🔤 Виселица 1 на 1", "duelgame:hangman"), btn("💣 Сапёр 1 на 1", "duelgame:mines"),
+         btn("2048: 1 на 1", "duelgame:g2048")],
         [btn("🕹 3D Тоннель 1 на 1", "duelgame:tunnel"), btn("🏎 3D Гонка 1 на 1", "duelgame:race")],
         [btn("👁 3D Лабиринт 1 на 1", "duelgame:maze3d")],
     ])
@@ -1601,7 +1902,8 @@ def duel_menu_keyboard():
 
 CMD_TO_GAME = {
     "maze": "maze", "snail": "snail", "react": "react", "snake": "snake",
-    "ttt": "ttt", "pacman": "pacman", "ascii3d": "tunnel", "tunnel": "tunnel",
+    "ttt": "ttt", "pacman": "pacman", "hangman": "hangman", "mines": "mines",
+    "g2048": "g2048", "ascii3d": "tunnel", "tunnel": "tunnel",
     "race": "race", "maze3d": "maze3d",
 }
 
@@ -1822,6 +2124,9 @@ def remember_media(chat_id, msg):
     if media and chat_id:
         recent_media[chat_id] = (dict(media), time.time())
         save_shakal_state()
+    sizes = msg.get("photo") or []
+    if sizes and chat_id:
+        recent_photo[chat_id] = (dict(sizes[-1]), time.time())
     return media
 
 
@@ -1959,7 +2264,8 @@ def send_media_file(chat_id, path, field, caption="", business=None,
                    % (boundary, field, filename, mime)).encode()
     parts.append(file_header + data + b"\r\n")
     parts.append(("--%s--\r\n" % boundary).encode())
-    method = "sendVideo" if field == "video" else "sendAudio"
+    method = {"video": "sendVideo", "audio": "sendAudio", "photo": "sendPhoto",
+              "animation": "sendAnimation", "sticker": "sendSticker"}.get(field, "sendVideo")
     req = urllib.request.Request(API + method, data=b"".join(parts), method="POST",
                                  headers={"Content-Type": "multipart/form-data; boundary=" + boundary})
     try:
@@ -2049,6 +2355,89 @@ def process_voice(chat_id, text, voice="ru-RU-SvetlanaNeural", business=None):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def ai_reply(prompt):
+    """Free LLM via Pollinations (no key), DuckDuckGo instant answer as fallback."""
+    payload = {"model": "openai", "messages": [
+        {"role": "system", "content": "Ты дружелюбный помощник в Telegram-боте. Отвечай по-русски, кратко и по делу."},
+        {"role": "user", "content": prompt}]}
+    try:
+        req = urllib.request.Request(
+            "https://text.pollinations.ai/openai",
+            data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            data = json.loads(r.read().decode(errors="ignore"))
+        content = data["choices"][0]["message"]["content"].strip()
+        if content:
+            return content
+    except Exception as e:
+        print("[ai] pollinations failed:", e)
+    try:
+        qs = urllib.parse.urlencode({"q": prompt, "format": "json", "no_html": 1})
+        with urllib.request.urlopen("https://api.duckduckgo.com/?" + qs, timeout=30) as r:
+            data = json.loads(r.read().decode(errors="ignore"))
+        text = data.get("AbstractText") or data.get("Answer") or ""
+        if not text and data.get("RelatedTopics"):
+            text = data["RelatedTopics"][0].get("Text", "")
+        if text:
+            return text
+    except Exception as e:
+        print("[ai] duckduckgo failed:", e)
+    return None
+
+
+def process_ai(chat_id, prompt, business=None):
+    status = send_message(chat_id, "🤖 Думаю…", business=business)
+    mid = status.get("message_id") if status else None
+    ans = ai_reply(prompt)
+    if not ans:
+        msg_text = "🤖 Не смог ответить. Попробуй ещё раз позже."
+        if mid:
+            edit_message(chat_id, mid, msg_text, business=business)
+        else:
+            send_message(chat_id, msg_text, business=business)
+        return
+    text = "🤖 " + ans[:3900]
+    if mid:
+        edit_message(chat_id, mid, html.escape(text), business=business)
+    else:
+        send_message(chat_id, html.escape(text), business=business)
+
+
+def process_ai_image(chat_id, prompt, business=None):
+    status = send_message(chat_id, "🎨 Рисую картинку…", business=business)
+    mid = status.get("message_id") if status else None
+    tmp = tempfile.mkdtemp(prefix="aiimg_")
+    try:
+        q = urllib.parse.quote(prompt, safe="")
+        url = "https://image.pollinations.ai/prompt/%s?width=1024&height=1024&nologo=true&model=flux" % q
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            data = r.read()
+        if len(data) < 1000:
+            raise RuntimeError("empty image")
+        path = os.path.join(tmp, "ai.jpg")
+        open(path, "wb").write(data)
+        if send_media_file(chat_id, path, "photo", caption="🎨 " + prompt[:200],
+                           business=business, mime="image/jpeg", filename="ai.jpg"):
+            if mid:
+                if business:
+                    api_call("deleteBusinessMessages",
+                             {"business_connection_id": business, "message_ids": [mid]})
+                else:
+                    delete_message(chat_id, mid)
+        else:
+            send_message(chat_id, "🎨 Не смог отправить картинку.", business=business)
+    except Exception as e:
+        print("[aiimage]", e)
+        if mid:
+            edit_message(chat_id, mid, "🎨 Не смог сгенерировать картинку.", business=business)
+        else:
+            send_message(chat_id, "🎨 Не смог сгенерировать картинку.", business=business)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def process_shakal(chat_id, media, level, business=None):
     exe = ffmpeg_exe()
     if not exe:
@@ -2125,6 +2514,200 @@ def process_shakal(chat_id, media, level, business=None):
         finish_status("🦧 Ошибка обработки видео.")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+recent_photo = {}         # chat_id -> (media dict, ts): last photo seen
+
+MEDIA_CMDS = ("gif", "speed", "rvideo", "sticker", "shakalimg", "asciiimg", "meme")
+
+
+def find_media(msg, chat_id, want_photo=False):
+    rt = msg.get("reply_to_message") or {}
+    if want_photo:
+        for src in (rt, msg):
+            sizes = src.get("photo") or []
+            if sizes:
+                return sizes[-1]
+        item = recent_photo.get(chat_id)
+        return item[0] if item and time.time() - item[1] < 600 else None
+    return shakal_media(msg, chat_id)
+
+
+def download_telegram_media(media, tmpdir, name):
+    info = api_call("getFile", {"file_id": media["file_id"]})
+    if not info or not info.get("file_path"):
+        return None
+    path = os.path.join(tmpdir, name)
+    url = "https://api.telegram.org/file/bot%s/%s" % (TOKEN, info["file_path"])
+    with urllib.request.urlopen(url, timeout=90) as r, open(path, "wb") as f:
+        shutil.copyfileobj(r, f, 1024 * 256)
+    return path
+
+
+def photo_to_ascii(data, width=48):
+    from PIL import Image
+    img = Image.open(__import__("io").BytesIO(data)).convert("L")
+    h = max(1, int(img.height / img.width * width * 0.5))
+    img = img.resize((width, h))
+    chars = " .:-=+*#%@"
+    px = img.load()
+    return "\n".join("".join(chars[min(px[x, y] * len(chars) // 256, len(chars) - 1)]
+                             for x in range(width)) for y in range(h))
+
+
+def _wrap_text(text, per_line):
+    words, lines, cur = text.split(), [], ""
+    for w in words:
+        if len(cur) + len(w) + 1 > per_line and cur:
+            lines.append(cur)
+            cur = w
+        else:
+            cur = (cur + " " + w).strip()
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def make_meme(data, top, bottom):
+    import io
+    from PIL import Image, ImageDraw, ImageFont
+    img = Image.open(io.BytesIO(data)).convert("RGB")
+    if img.width > 1000:
+        img = img.resize((1000, int(img.height * 1000 / img.width)))
+    draw = ImageDraw.Draw(img)
+    size = max(16, img.width // 14)
+    try:
+        font = ImageFont.load_default(size=size)
+    except TypeError:
+        font = ImageFont.load_default()
+
+    def draw_block(text, at_top):
+        if not text:
+            return
+        lines = _wrap_text(text.upper(), 22)
+        y = 8 if at_top else img.height - 8
+        for line in reversed(lines):
+            bbox = draw.textbbox((0, 0), line, font=font, stroke_width=2)
+            tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+            y = y - th if not at_top else y
+            draw.text(((img.width - tw) // 2, y), line, font=font, fill="white",
+                      stroke_width=2, stroke_fill="black")
+            y = y + th + 6 if at_top else y - 6
+
+    draw_block(top, True)
+    draw_block(bottom, False)
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=88)
+    return out.getvalue()
+
+
+def process_media_transform(chat_id, msg, kind, arg, business=None):
+    want_photo = kind in ("shakalimg", "asciiimg", "meme") or (
+        kind == "sticker" and bool(find_media(msg, chat_id, want_photo=True))
+        and not touched_video(msg, chat_id))
+    media = find_media(msg, chat_id, want_photo=want_photo)
+    if not media:
+        what = "фото" if want_photo else "видео"
+        send_message(chat_id, "🦧 Пришли %s или ответь командой <code>/%s</code> на %s." %
+                     (what, kind, what), business=business)
+        return
+    if (media.get("file_size") or 0) > 20_000_000:
+        send_message(chat_id, "🦧 Файл больше 20 МБ — бот такое не скачает.", business=business)
+        return
+    status = send_message(chat_id, "⏳ Обрабатываю…", business=business)
+    status_mid = status.get("message_id") if status else None
+    tmp = tempfile.mkdtemp(prefix="media_")
+    try:
+        inp = download_telegram_media(media, tmp, "in.bin")
+        if not inp:
+            raise RuntimeError("download failed")
+        exe = ffmpeg_exe()
+        outp = os.path.join(tmp, "out")
+        sent = False
+        if kind in ("gif", "speed", "rvideo"):
+            secs = clamp_count(arg, default=5, lo=1, hi=15) if kind == "gif" else None
+            if kind == "gif":
+                outp += ".gif"
+                args = [exe, "-y", "-t", str(secs), "-i", inp,
+                        "-vf", "fps=10,scale=480:-2:flags=lanczos", "-loop", "0", outp]
+            elif kind == "speed":
+                try:
+                    factor = float((arg or "2").replace(",", "."))
+                except ValueError:
+                    factor = 2.0
+                factor = max(0.25, min(factor, 4.0))
+                outp += ".mp4"
+                args = [exe, "-y", "-i", inp, "-filter:v", "setpts=PTS/%.3f" % factor,
+                        "-an", outp]
+            else:
+                outp += ".mp4"
+                args = [exe, "-y", "-i", inp, "-filter:v", "reverse,setpts=PTS-STARTPTS",
+                        "-an", outp]
+            proc = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+            if proc.returncode == 0 and os.path.exists(outp):
+                if kind == "gif":
+                    sent = send_media_file(chat_id, outp, "animation", caption="🎬 GIF",
+                                           business=business, mime="image/gif", filename="out.gif")
+                else:
+                    sent = send_video_file(chat_id, outp, "🎬 Готово", business=business)
+        elif kind == "sticker":
+            outp += ".webp"
+            vf = ("fps=12,scale=512:512:force_original_aspect_ratio=decrease,"
+                  "pad=512:512:(ow-iw)/2:(oh-ih)/2,format=bgra")
+            proc = subprocess.run([exe, "-y", "-i", inp, "-vf", vf, "-loop", "0", outp],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
+            if proc.returncode == 0 and os.path.exists(outp):
+                sent = send_media_file(chat_id, outp, "sticker", business=business,
+                                       mime="image/webp", filename="sticker.webp")
+        elif kind == "shakalimg":
+            level = clamp_count(arg, default=3, lo=1, hi=5)
+            vf = ",".join(shakal_filter(level).split(",")[1:])  # drop fps= for stills
+            outp += ".jpg"
+            proc = subprocess.run([exe, "-y", "-i", inp, "-vf", vf, "-frames:v", "1",
+                                   "-q:v", "18", outp],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
+            if proc.returncode == 0 and os.path.exists(outp):
+                sent = send_media_file(chat_id, outp, "photo", caption="🦧 Шакал x%d" % level,
+                                       business=business, mime="image/jpeg", filename="shakal.jpg")
+        elif kind == "asciiimg":
+            art = photo_to_ascii(open(inp, "rb").read())
+            send_message(chat_id, "<pre>%s</pre>" % html.escape(art), business=business)
+            sent = True
+        elif kind == "meme":
+            pieces = [p.strip() for p in (arg or "").split("|")]
+            top = pieces[0] if pieces else ""
+            bottom = pieces[1] if len(pieces) > 1 else ""
+            if len(pieces) == 1:
+                bottom, top = pieces[0], ""
+            data = make_meme(open(inp, "rb").read(), top, bottom)
+            mpath = os.path.join(tmp, "meme.jpg")
+            open(mpath, "wb").write(data)
+            sent = send_media_file(chat_id, mpath, "photo", caption="🖼 Мем готов",
+                                   business=business, mime="image/jpeg", filename="meme.jpg")
+        if sent:
+            if status_mid:
+                if business:
+                    api_call("deleteBusinessMessages",
+                             {"business_connection_id": business, "message_ids": [status_mid]})
+                else:
+                    delete_message(chat_id, status_mid)
+        else:
+            if status_mid:
+                edit_message(chat_id, status_mid, "🦧 Не вышло обработать.", business=business)
+            else:
+                send_message(chat_id, "🦧 Не вышло обработать.", business=business)
+    except Exception as e:
+        print("[media]", e)
+        if status_mid:
+            edit_message(chat_id, status_mid, "🦧 Ошибка обработки.", business=business)
+        else:
+            send_message(chat_id, "🦧 Ошибка обработки.", business=business)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def touched_video(msg, chat_id):
+    return bool(shakal_media(msg, chat_id))
 
 
 HEART_PATTERN = [
@@ -2416,6 +2999,13 @@ def run_effect(chat_id, cmd, content, business=None):
         threading.Thread(target=process_voice, args=(chat_id, content, tts_voice_for(cmd), business),
                          daemon=True).start()
         return
+    if cmd in ("ai", "neuro", "askai"):
+        threading.Thread(target=process_ai, args=(chat_id, content, business), daemon=True).start()
+        return
+    if cmd in ("aiimage", "aipic"):
+        threading.Thread(target=process_ai_image, args=(chat_id, content, business),
+                         daemon=True).start()
+        return
     if cmd == "anim":
         threading.Thread(target=play_animation, args=(chat_id, content, business), daemon=True).start()
         return
@@ -2443,6 +3033,19 @@ def play_countdown(chat_id, n):
     time.sleep(1)
     edit_message(chat_id, mid, "🚀 Поехали!")
 
+
+TRUTHS = ["Какая твоя самая смешная история за прошлый год?",
+          "Что ты скрываешь от друзей?", "Какой твой самый большой страх?",
+          "Что бы ты сделал, если бы мог летать один день?"]
+DARES = ["Напиши предыдущему собеседнику «ты классный»",
+         "Отправь голосовое, где поёшь припев любимой песни",
+         "Сделай 10 приседаний и напиши «готово»",
+         "Напиши своё имя наоборот"]
+RIDDLES = [("Зимой и летом одним цветом.", "ёлка"),
+           ("Висит — не качается, язык — не разговаривает.", "язык"),
+           ("Не куст, а с листочками, не рубашка, а сшита.", "книга"),
+           ("Что идёт, а ног нет?", "время"),
+           ("Чем больше из неё берёшь, тем больше становится.", "яма")]
 
 JOKES = [
     "Почему программисты путают Хэллоуин и Рождество? Потому что Oct 31 == Dec 25.",
@@ -2546,6 +3149,15 @@ def fun_command(cmd, arg, text):
         half = (len(names) + 1) // 2
         return "🎲 Команда 1: %s\nКоманда 2: %s" % (
             html.escape(", ".join(names[:half])), html.escape(", ".join(names[half:]) or "—"))
+    if cmd == "truth":
+        return "🤫 Правда: " + random.choice(TRUTHS)
+    if cmd == "dare":
+        return "😈 Действие: " + random.choice(DARES)
+    if cmd in ("truthordare", "tod"):
+        return ("🤫 Правда: " + random.choice(TRUTHS)) if random.random() < 0.5 else \
+               ("😈 Действие: " + random.choice(DARES))
+    if cmd == "top":
+        return top_text()
     if cmd == "ping":
         return "🏓 Понг! Бот на связи."
     if cmd == "uptime":
@@ -2626,6 +3238,35 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
     reply = fun_command(cmd, arg, text)
     if reply:
         send_message(chat_id, reply)
+        return True
+    if cmd == "daily":
+        send_message(chat_id, daily_reply(chat_id, uid, name))
+        return True
+    if cmd == "guess":
+        if arg.isdigit():
+            reply = guess_try(chat_id, uid, int(arg))
+            if reply:
+                send_message(chat_id, reply)
+                return True
+        guess_state[(chat_id, uid)] = {"secret": random.randint(1, 100), "tries": 0}
+        send_message(chat_id, "🔢 Я загадал число от 1 до 100. Пиши <code>/guess 50</code> или просто число.")
+        return True
+    if cmd == "riddle":
+        q, a = random.choice(RIDDLES)
+        riddle_state[chat_id] = (q, a)
+        send_message(chat_id, "🧩 Загадка: %s\nОтвет — /answer" % html.escape(q))
+        return True
+    if cmd == "answer":
+        item = riddle_state.pop(chat_id, None)
+        send_message(chat_id, "🧩 Ответ: <b>%s</b>" % html.escape(item[1]) if item else "Сначала /riddle")
+        return True
+    if cmd in ("ai", "neuro", "askai", "aiimage", "aipic"):
+        content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        if not content:
+            send_message(chat_id, "Напиши: <code>/ai вопрос</code> или <code>/aiimage картинка</code>")
+        else:
+            fn = process_ai_image if cmd in ("aiimage", "aipic") else process_ai
+            threading.Thread(target=fn, args=(chat_id, content[:2000]), daemon=True).start()
         return True
     if cmd == "poll":
         rest = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
@@ -2773,6 +3414,51 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
                               "Матные сообщения удаляются (админов не трогает)." %
                  ("включён ✅" if mat_filter.get(chat_id) else "выключен ❌"))
         return True
+    if cmd == "rules":
+        send_message(chat_id, "📜 <b>Правила чата</b>\n%s" % html.escape(rules_map.get(chat_id) or "Не заданы."))
+        return True
+    if cmd in ("links", "captcha", "setrules", "trigger"):
+        if is_private:
+            send_message(chat_id, "🛠 Это для групп.")
+            return True
+        if not is_chat_admin(chat_id, uid):
+            send_message(chat_id, "🛡 Только админ чата.")
+            return True
+        if cmd in ("links", "captcha"):
+            store = link_filter if cmd == "links" else captcha_on
+            if arg.lower() in ("on", "вкл", "1"):
+                store.add(chat_id)
+            elif arg.lower() in ("off", "выкл", "0"):
+                store.discard(chat_id)
+            label = "🔗 Фильтр ссылок" if cmd == "links" else "🤖 Капча новичков"
+            send_message(chat_id, "%s: <b>%s</b>" % (label, "включено ✅" if chat_id in store else "выключено ❌"))
+        elif cmd == "setrules":
+            content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+            rt = msg.get("reply_to_message") or {}
+            content = content or rt.get("text") or ""
+            if not content:
+                send_message(chat_id, "Напиши: <code>/setrules текст правил</code> или ответь на сообщение.")
+            else:
+                rules_map[chat_id] = content[:1000]
+                send_message(chat_id, "📜 Правила сохранены. Смотреть: /rules")
+        else:  # trigger
+            rest = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+            if "=" in rest:
+                key, reply = [p.strip() for p in rest.split("=", 1)]
+            else:
+                bits = rest.split(None, 1)
+                key, reply = (bits + [""])[:2] if bits else ("", "")
+            chat_triggers = triggers.setdefault(chat_id, {})
+            if key and reply:
+                chat_triggers[key.lower()] = reply[:500]
+                send_message(chat_id, "⚡ Триггер сохранён: «%s» → «%s»" %
+                             (html.escape(key), html.escape(reply[:60])))
+            elif chat_triggers:
+                send_message(chat_id, "⚡ Триггеры:\n" + "\n".join(
+                    "• %s → %s" % (html.escape(k), html.escape(v[:60])) for k, v in chat_triggers.items()))
+            else:
+                send_message(chat_id, "Напиши: <code>/trigger привет = и тебе привет!</code>")
+        return True
     if cmd in ("antispam", "slow"):
         if is_private:
             send_message(chat_id, "🛠 Это для групп.")
@@ -2810,6 +3496,10 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
         return True
     if cmd == "shakal":
         start_shakal_command(chat_id, msg, arg)
+        return True
+    if cmd in MEDIA_CMDS:
+        threading.Thread(target=process_media_transform, args=(chat_id, msg, cmd, arg),
+                         daemon=True).start()
         return True
     if cmd == "anim":
         content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
@@ -2856,7 +3546,8 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
             threading.Thread(target=play_frames, args=(chat_id, rainbow_frames(content), 0.5),
                              daemon=True).start()
         return True
-    if cmd in ("mute", "supermute", "unmute", "ban", "unban", "del", "pin", "unpin", "muted"):
+    if cmd in ("mute", "supermute", "unmute", "ban", "unban", "del", "pin", "unpin", "muted",
+               "warn", "unwarn", "warns"):
         if is_private:
             send_message(chat_id, "🛠 В личке со мной мутить некого. Мут с автоудалением работает "
                                   "в группах и в чатах из «Автоматизации чатов» (там: /mute в ответ на сообщение). "
@@ -2866,6 +3557,42 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
             send_message(chat_id, "🛡 Только админ чата может это делать.")
             return True
         tid, tname = reply_target(msg)
+        if cmd in ("warn", "unwarn", "warns"):
+            if cmd == "warns" and not tid:
+                mine = [(u, n) for (c, u), n in warns.items() if c == chat_id and n > 0]
+                send_message(chat_id, "⚠️ Варны:\n" + "\n".join("• <code>%s</code> — %d/3" % (u, n)
+                                                                for u, n in mine)
+                             if mine else "⚠️ Варнов нет.")
+                return True
+            if not tid:
+                send_message(chat_id, "Ответь на сообщение пользователя: <code>/%s</code>" % cmd)
+                return True
+            key = (chat_id, tid)
+            if cmd == "unwarn":
+                warns[key] = max(0, warns.get(key, 0) - 1)
+                send_message(chat_id, "⚠️ %s: варнов %d/3" % (html.escape(tname), warns[key]))
+                return True
+            if cmd == "warns":
+                send_message(chat_id, "⚠️ %s: %d/3" % (html.escape(tname), warns.get(key, 0)))
+                return True
+            warns[key] = warns.get(key, 0) + 1
+            if warns[key] >= 3:  # three strikes: mute for an hour
+                prob = bot_rights_problem(chat_id)
+                if not prob:
+                    until = int(time.time()) + 3600
+                    if api_call("restrictChatMember",
+                                {"chat_id": chat_id, "user_id": tid,
+                                 "permissions": {"can_send_messages": False}, "until_date": until}):
+                        muted[key] = until
+                        save_muted()
+                    warns[key] = 0
+                    send_message(chat_id, "🚫 %s: 3/3 варна — мут на час." % html.escape(tname))
+                else:
+                    send_message(chat_id, "⚠️ %s: 3/3 варна, но мут не выйдет (%s)." %
+                                 (html.escape(tname), html.escape(prob)))
+            else:
+                send_message(chat_id, "⚠️ %s получил варн: %d/3" % (html.escape(tname), warns[key]))
+            return True
         if cmd == "muted":
             now = time.time()
             active = ["• <code>%s</code> — ещё %d мин" % (u, int((t - now) // 60) + 1)
@@ -3174,15 +3901,28 @@ def handle_message(msg):
             api_call("deleteMessage", {"chat_id": chat_id, "message_id": msg.get("message_id")})
             return
     if not user.get("is_bot") and not text.startswith("/"):
+        if (chat_id in link_filter and re.search(r"https?://|www\.|t\.me/|telegram\.me/", text.lower())
+                and not is_chat_admin(chat_id, uid)):
+            api_call("deleteMessage", {"chat_id": chat_id, "message_id": msg.get("message_id")})
+            if time.time() - antispam_warned.get((chat_id, uid), 0) > 30:
+                antispam_warned[(chat_id, uid)] = time.time()
+                send_message(chat_id, "🔗 %s, ссылки здесь запрещены." % html.escape(name))
+            return
         if antispam_check(msg, chat_id, uid, name, text):
             return
         bad = has_mat(text)
         deleted = mat_check(msg, chat_id, uid, name, text) if bad else False
         if bad and matnice.get(chat_id):  # kind replacement
             send_message(chat_id, "🌸 %s: %s" % (html.escape(name), html.escape(nice_text(text))))
+        reply = trigger_reply(chat_id, text)
+        if reply:
+            send_message(chat_id, html.escape(reply))
         if deleted:
             return
     if not text.startswith("/"):
+        if guess_state.get((chat_id, uid)) and text.isdigit():
+            send_message(chat_id, guess_try(chat_id, uid, int(text)))
+            return
         if take_shakal_video(chat_id, msg):  # video sent after /shakal
             return
         if is_dev(uid) and dev_target:  # developer writes into the chat
@@ -3363,6 +4103,22 @@ def handle_callback(cq):
         answer_callback(cb_id, "🦧 Шакал x%d" % level)
         launch_shakal(chat_id, media, level, cq.get("business_connection_id"))
         return
+    if data.startswith("captcha:"):
+        try:
+            target = int(data.split(":", 1)[1])
+        except ValueError:
+            target = None
+        if uid != target:
+            answer_callback(cb_id, "Это не твой тест 🤖", alert=True)
+            return
+        captcha_pending.discard((chat_id, uid))
+        res = api_call("restrictChatMember", {"chat_id": chat_id, "user_id": uid,
+                                              "permissions": FULL_PERMS})
+        answer_callback(cb_id, "✅ Готово, можно писать!")
+        if (msg.get("message_id")):
+            edit_message(chat_id, msg["message_id"], "✅ Проверка пройдена, %s может писать." %
+                         html.escape(name), business=cq.get("business_connection_id"))
+        return
     if data == "effectsmenu":
         answer_callback(cb_id)
         send_message(chat_id, "✨ <b>Эффекты</b>\nБез текста — запускаются сразу. С текстом — нажми кнопку и отправь текст следующим сообщением.", effects_keyboard())
@@ -3387,7 +4143,18 @@ def handle_callback(cq):
                      html.escape(eff))
         return
     if data.startswith("fun:"):
-        reply = fun_command(data.split(":", 1)[1], "", "")
+        fcmd = data.split(":", 1)[1]
+        if fcmd == "daily":
+            answer_callback(cb_id)
+            send_message(chat_id, daily_reply(chat_id, uid, name))
+            return
+        if fcmd == "riddle":
+            q, a = random.choice(RIDDLES)
+            riddle_state[chat_id] = (q, a)
+            answer_callback(cb_id)
+            send_message(chat_id, "🧩 Загадка: %s\nОтвет — /answer" % html.escape(q))
+            return
+        reply = fun_command(fcmd, "", "")
         answer_callback(cb_id)
         if reply:
             send_message(chat_id, reply)
@@ -3643,6 +4410,74 @@ def handle_callback(cq):
             else:
                 update_message(sess)
 
+        elif sess["game"] == "hangman" and data.startswith("hg:"):
+            letter = data.split(":", 1)[1]
+            guessed = sess.setdefault("hg_guessed", set())
+            if letter in guessed:
+                answer_callback(cb_id, "Уже было")
+                return
+            guessed.add(letter)
+            word = sess.get("hg_word") or ""
+            if letter in word:
+                if all(ch in guessed for ch in word):
+                    sess["winner"] = p
+                    sess["hg_result"] = "🏆 Слово угадано: <b>%s</b>!" % html.escape(word)
+                    finish_game(sess)
+                    answer_callback(cb_id, "🏆 Есть слово!")
+                else:
+                    answer_callback(cb_id)
+                    update_message(sess, force=True)
+            else:
+                sess["hg_wrong"] = sess.get("hg_wrong", 0) + 1
+                if sess["hg_wrong"] >= 6:
+                    sess["hg_result"] = "💀 Не угадали! Слово было: <b>%s</b>" % html.escape(word)
+                    finish_game(sess)
+                    answer_callback(cb_id, "💀 Готово, виселица!")
+                else:
+                    answer_callback(cb_id, "❌ Мимо")
+                    update_message(sess, force=True)
+
+        elif sess["game"] == "mines" and data.startswith("ms:"):
+            idx = int(data.split(":", 1)[1])
+            cell = (idx % MS_W, idx // MS_W)
+            opened = sess.setdefault("ms_opened", set())
+            mines = sess.get("ms_mines") or set()
+            if cell in opened:
+                answer_callback(cb_id, "Уже открыто")
+                return
+            opened.add(cell)
+            if cell in mines:
+                sess["ms_result"] = "💥 Бум! %s %s попал на мину!" % (p["emoji"], html.escape(p["name"]))
+                finish_game(sess)
+                answer_callback(cb_id, "💥 Бум!")
+            elif len(opened) >= MS_W * MS_H - len(mines):
+                sess["ms_result"] = "🏆 %s %s открыл все безопасные клетки!" % (
+                    p["emoji"], html.escape(p["name"]))
+                finish_game(sess)
+                answer_callback(cb_id, "🏆 Чисто!")
+            else:
+                answer_callback(cb_id)
+                update_message(sess, force=True)
+
+        elif sess["game"] == "g2048" and data.startswith("g2048:"):
+            d = data.split(":", 1)[1]
+            new_board, gained, moved = move2048(sess.get("board2048") or [[0] * 4 for _ in range(4)], d)
+            if not moved:
+                answer_callback(cb_id, "Туда не едет")
+                return
+            sess["board2048"] = spawn2048(new_board)
+            p["score"] += gained
+            if any(2048 in row for row in sess["board2048"]):
+                sess["winner"] = p
+                finish_game(sess)
+                answer_callback(cb_id, "🎉 2048!")
+            elif not has_moves2048(sess["board2048"]):
+                finish_game(sess)
+                answer_callback(cb_id, "Ходов больше нет")
+            else:
+                answer_callback(cb_id)
+                update_message(sess)
+
         elif sess["game"] == "snake" and data.startswith("snake:"):
             if not p["alive"]:
                 answer_callback(cb_id, "💀 Ты выбыл", alert=True)
@@ -3718,12 +4553,24 @@ BUSINESS_HELP = (
 
 
 def handle_chat_member(cm):
-    """Anti-mute: if a protected member gets restricted, lift it."""
+    """Captcha for newcomers + anti-mute for protected members."""
     chat_id = (cm.get("chat") or {}).get("id")
     new = cm.get("new_chat_member") or {}
+    old = cm.get("old_chat_member") or {}
     user = new.get("user") or {}
     uid = user.get("id")
+    if (chat_id in captcha_on and uid and not user.get("is_bot")
+            and old.get("status") not in ("member", "restricted", "administrator", "creator")
+            and new.get("status") in ("member", "restricted")):
+        captcha_pending.add((chat_id, uid))
+        api_call("restrictChatMember", {"chat_id": chat_id, "user_id": uid,
+                                        "permissions": {"can_send_messages": False}})
+        send_message(chat_id, "🤖 <b>%s</b>, нажми кнопку, чтобы писать в чате:" % html.escape(user.get("first_name") or "?"),
+                     kb([[btn("✅ Я не бот", "captcha:%d" % uid)]]))
+        return
     if new.get("status") != "restricted" or new.get("can_send_messages", True):
+        return
+    if (chat_id, uid) in captcha_pending:  # our own captcha restriction, not a mute
         return
     if uid not in (antimute.get(chat_id) or set()):
         return
@@ -3799,6 +4646,10 @@ def handle_business_message(msg):
             for k in list(business_cache)[:100]:
                 business_cache.pop(k, None)
     remember_media(chat_id, msg)
+    if owner is not None and uid != owner and (chat_id, uid) not in seen_business:
+        seen_business.add((chat_id, uid))
+        if greeting_map.get(chat_id):
+            send_message(chat_id, greeting_map[chat_id], business=conn)
 
     # mute in private chats = auto-delete: the restricted person's messages vanish
     # (the counter-mute command itself is always let through)
@@ -3816,6 +4667,13 @@ def handle_business_message(msg):
     if not text.startswith("/"):
         if take_shakal_video(chat_id, msg, conn):  # video sent after /shakal
             return
+        treply = trigger_reply(chat_id, text)
+        if treply:
+            send_message(chat_id, html.escape(treply), business=conn)
+        elif away_map.get(chat_id) and owner is not None and uid != owner:
+            if time.time() - away_last.get(chat_id, 0) > 300:
+                away_last[chat_id] = time.time()
+                send_message(chat_id, html.escape(away_map[chat_id]), business=conn)
         eff = take_pending_effect(chat_id, uid)
         if eff:
             run_effect(chat_id, eff, text[:80], conn)
@@ -3846,6 +4704,43 @@ def handle_business_message(msg):
         had = muted.pop((chat_id, uid), None)
         save_muted()
         send_message(chat_id, "🛡 Мут снят." if had else "🛡 Ты и так не в муте.", business=conn)
+        return
+    if cmd in ("away", "greeting", "trigger", "rules", "setrules"):
+        if cmd == "rules":
+            send_message(chat_id, "📜 <b>Правила</b>\n%s" % html.escape(rules_map.get(chat_id) or "Не заданы."),
+                         business=conn)
+            return
+        if owner is not None and uid != owner:
+            return
+        content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        if cmd == "setrules":
+            rt = msg.get("reply_to_message") or {}
+            content = content or rt.get("text") or ""
+            if content:
+                rules_map[chat_id] = content[:1000]
+                send_message(chat_id, "📜 Правила сохранены.", business=conn)
+            return
+        if cmd in ("away", "greeting"):
+            store = away_map if cmd == "away" else greeting_map
+            if content.lower() in ("off", "выкл"):
+                store.pop(chat_id, None)
+                send_message(chat_id, "Отключено.", business=conn)
+            elif content:
+                store[chat_id] = content[:300]
+                send_message(chat_id, "✅ Сохранено.", business=conn)
+            else:
+                send_message(chat_id, "Напиши: <code>/%s текст</code> или <code>/%s off</code>" % (cmd, cmd),
+                             business=conn)
+            return
+        # trigger
+        if "=" in content:
+            key, reply = [p.strip() for p in content.split("=", 1)]
+        else:
+            bits = content.split(None, 1)
+            key, reply = (bits + [""])[:2] if bits else ("", "")
+        if key and reply:
+            triggers.setdefault(chat_id, {})[key.lower()] = reply[:500]
+            send_message(chat_id, "⚡ Триггер сохранён.", business=conn)
         return
     if cmd == "antimute":
         if owner is not None and uid != owner:
@@ -3936,6 +4831,24 @@ def handle_business_message(msg):
             threading.Thread(target=process_voice,
                              args=(chat_id, content[:800], tts_voice_for(cmd), conn),
                              daemon=True).start()
+        return
+    if cmd in ("ai", "neuro", "askai", "aiimage", "aipic"):
+        api_call("deleteBusinessMessages",
+                 {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
+        content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        if not content:
+            send_message(chat_id, "Напиши: <code>/ai вопрос</code> или <code>/aiimage картинка</code>",
+                         business=conn)
+        else:
+            fn = process_ai_image if cmd in ("aiimage", "aipic") else process_ai
+            threading.Thread(target=fn, args=(chat_id, content[:2000], conn), daemon=True).start()
+        return
+    if cmd in MEDIA_CMDS:  # gif / speed / sticker / meme and friends in automation chats
+        if not message_media(msg) and not (msg.get("photo") or []):
+            api_call("deleteBusinessMessages",
+                     {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
+        threading.Thread(target=process_media_transform, args=(chat_id, msg, cmd, arg, conn),
+                         daemon=True).start()
         return
     if cmd == "shakal":  # interactive: /shakal -> send video -> pick level buttons
         if not message_media(msg):  # a caption command would delete the source video
