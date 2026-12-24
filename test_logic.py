@@ -532,13 +532,26 @@ def test_spam_packing():
 def test_restore_deleted():
     bot.business_cache.clear()
     bot.restore_mode[10] = True
-    bot.handle_business_message({"business_connection_id": "c", "chat": {"id": 10},
-                                 "message_id": 5, "from": {"id": 99, "first_name": "Bob"},
-                                 "text": "секрет"})
-    assert (10, 5) in bot.business_cache
-    bot.handle_deleted_business_messages({"business_connection_id": "c", "chat": {"id": 10},
-                                          "message_ids": [5]})
-    assert (10, 5) not in bot.business_cache     # restored (resent) and consumed
+    bot.business_conns[77] = "c"   # 77 = owner of this business connection
+    sent = []
+    orig_send = bot.send_message
+    bot.send_message = lambda chat_id, text, kb=None, business=None: sent.append(text) or True
+    try:
+        bot.send_message = orig_send
+        bot.handle_business_message({"business_connection_id": "c", "chat": {"id": 10},
+                                     "message_id": 5, "from": {"id": 77, "first_name": "Me"},
+                                     "text": "моё секрет"})
+        bot.handle_business_message({"business_connection_id": "c", "chat": {"id": 10},
+                                     "message_id": 55, "from": {"id": 99, "first_name": "Bob"},
+                                     "text": "чужой секрет"})
+        assert (10, 5) in bot.business_cache and (10, 55) in bot.business_cache
+        bot.send_message = lambda chat_id, text, kb=None, business=None: sent.append(text) or True
+        bot.handle_deleted_business_messages({"business_connection_id": "c", "chat": {"id": 10},
+                                              "message_ids": [5, 55]})
+    finally:
+        bot.send_message = orig_send
+    assert (10, 5) not in bot.business_cache and (10, 55) not in bot.business_cache
+    assert len(sent) == 1 and "моё секрет" in sent[0]   # only the owner's message comes back
     # restore mode also counters our own mute: nothing is deleted
     calls = []
     orig = bot.api_call

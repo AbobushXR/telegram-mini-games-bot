@@ -72,7 +72,7 @@ antimute = {}             # chat_id -> set(user_ids) that get auto-unmuted
 spam_flags = {}           # chat_id -> threading.Event to stop a running /spam
 pending_effects = {}      # (chat_id, user_id) -> (effect cmd, ts): waiting for the text
 business_conns = {}       # user_id -> business connection id (chat automation)
-business_cache = {}       # (chat_id, message_id) -> (sender name, text, ts): for restore
+business_cache = {}       # (chat_id, message_id) -> (sender name, text, ts, sender id): for restore
 restore_mode = {}         # chat_id -> True: bring back deleted messages
 lock = threading.Lock()   # guards sessions + edits
 START_TS = time.time()
@@ -3293,7 +3293,7 @@ BUSINESS_HELP = (
     "<b>🛡 Модерация в чатах:</b>\n"
     "/mute 10 — ответь на сообщение: его сообщения удаляются\n"
     "/unmute /muted /antimuteme /matnice on|off\n"
-    "/antimute on|off — возвращать удалённые сообщения в этой переписке\n\n"
+    "/antimute on|off — возвращать только ваши удалённые сообщения в этой переписке\n\n"
     "Игры с кнопками и модерация — в личке со мной (@MySuperGame2026_bot) или в группе.\n"
     "Отвечаю на команды владельца аккаунта или на команды вида <code>/ping@MySuperGame2026_bot</code>."
 )
@@ -3342,20 +3342,23 @@ def business_owner(conn):
 
 
 def handle_deleted_business_messages(upd):
-    """Anti-mute in conversations: re-post messages that someone deleted."""
+    """Anti-mute in conversations: bring back YOUR deleted messages only."""
     conn = upd.get("business_connection_id")
     chat_id = (upd.get("chat") or {}).get("id")
     if not restore_mode.get(chat_id):
         return
+    owner = business_owner(conn)
     for mid in upd.get("message_ids") or []:
         item = business_cache.pop((chat_id, mid), None)
         if not item:
             continue
-        sender, text, ts = item
+        sender, text, ts, sender_id = item
         if time.time() - ts > 900:  # too old to bother
             continue
-        send_message(chat_id, "♻️ Возвращаю удалённое от <b>%s</b>:\n%s" %
-                     (html.escape(sender), html.escape(text)), business=conn)
+        if owner is None or sender_id != owner:  # only your own messages come back
+            continue
+        send_message(chat_id, "♻️ Возвращаю ваше удалённое сообщение:\n%s" %
+                     html.escape(text), business=conn)
 
 
 def handle_business_message(msg):
@@ -3373,7 +3376,7 @@ def handle_business_message(msg):
     owner = business_owner(conn)
     counter_mute = text.lower().startswith(("/antimuteme", "/countermute"))
     if text:  # remember it so a deleted message can be brought back
-        business_cache[(chat_id, msg.get("message_id"))] = (name, text, time.time())
+        business_cache[(chat_id, msg.get("message_id"))] = (name, text, time.time(), uid)
         if len(business_cache) > 500:
             for k in list(business_cache)[:100]:
                 business_cache.pop(k, None)
@@ -3430,7 +3433,7 @@ def handle_business_message(msg):
             restore_mode[chat_id] = True
         elif arg.lower() in ("off", "выкл", "0"):
             restore_mode[chat_id] = False
-        send_message(chat_id, "🛡 Антимут (возврат удалённых сообщений): <b>%s</b>\n"
+        send_message(chat_id, "🛡 Антимут (возврат только ваших удалённых сообщений): <b>%s</b>\n"
                               "Вкл/выкл: <code>/antimute on</code> или <code>off</code>" %
                      ("включён ✅" if restore_mode.get(chat_id) else "выключен ❌"), business=conn)
         return
