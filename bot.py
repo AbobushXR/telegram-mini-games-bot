@@ -76,6 +76,8 @@ spam_flags = {}           # chat_id -> threading.Event to stop a running /spam
 pending_effects = {}      # (chat_id, user_id) -> (effect cmd, ts): waiting for the text
 business_conns = {}       # user_id -> business connection id (chat automation)
 business_cache = {}       # (chat_id, message_id) -> (sender name, text, ts, sender id): for restore
+recent_media = {}         # chat_id -> (media dict, ts): last video seen, for /shakal without reply
+pending_shakal = {}       # chat_id -> {"media", "level", "ts"}: interactive /shakal flow
 restore_mode = {}         # chat_id -> True: bring back deleted messages
 lock = threading.Lock()   # guards sessions + edits
 START_TS = time.time()
@@ -1523,7 +1525,7 @@ TOOLS_TEXT = (
     "<code>/slow 10</code> / <code>/slow off</code> — медленный режим группы\n\n"
     "<b>✨ Эффекты:</b>\n"
     "<code>/anim текст</code> — анимированный текст\n"
-    "<code>/shakal 5</code> — «шакал» для видео (ответь на видео)\n"
+    "<code>/shakal</code> — «шакал» для видео: пришли видео и выбери уровень кнопкой\n"
     "<code>/hack текст</code> — «взлом»: символы превращаются в текст\n"
     "<code>/magic текст</code> — магия из сердца\n"
     "<code>/loading текст</code> — загрузка с прогресс-баром\n"
@@ -1775,6 +1777,86 @@ def replied_video(msg):
         if obj.get("file_id"):
             return obj
     return None
+
+
+def message_media(msg):
+    """Video attached to this very message (e.g. /shakal in the caption)."""
+    for key in ("video", "video_note", "animation", "document"):
+        obj = msg.get(key) or {}
+        if obj.get("file_id"):
+            return obj
+    return None
+
+
+def remember_media(chat_id, msg):
+    media = message_media(msg)
+    if media and chat_id:
+        recent_media[chat_id] = (dict(media), time.time())
+    return media
+
+
+def shakal_media(msg, chat_id):
+    """Reply first, then the video itself, then the last video seen here."""
+    media = replied_video(msg) or message_media(msg)
+    if media:
+        return media
+    item = recent_media.get(chat_id)
+    if item and time.time() - item[1] < 600:
+        return item[0]
+    return None
+
+
+def shakal_keyboard():
+    return kb([
+        [btn("1 😀", "shakal_lvl:1"), btn("2 🙂", "shakal_lvl:2"), btn("3 🦧", "shakal_lvl:3")],
+        [btn("4 😵", "shakal_lvl:4"), btn("5 ☠️ Макс. шакал", "shakal_lvl:5")],
+    ])
+
+
+def pending_shakal_fresh(chat_id):
+    item = pending_shakal.get(chat_id)
+    if item and time.time() - item["ts"] < 600:
+        return item
+    pending_shakal.pop(chat_id, None)
+    return None
+
+
+def start_shakal_command(chat_id, msg, arg, business=None):
+    """Interactive flow: /shakal -> send a video -> pick a level with buttons
+    (a level given right away, e.g. /shakal 5 on a reply, skips the buttons)."""
+    level = clamp_count(arg, default=3, lo=1, hi=5) if (arg or "").isdigit() else None
+    media = shakal_media(msg, chat_id)
+    if media and level is not None:
+        pending_shakal.pop(chat_id, None)
+        threading.Thread(target=process_shakal, args=(chat_id, media, level, business),
+                         daemon=True).start()
+        return
+    pending_shakal[chat_id] = {"media": media, "level": level, "ts": time.time()}
+    if media:
+        send_message(chat_id, "🦧 Видео нашёл. Выбери уровень шакала:", shakal_keyboard(),
+                     business=business)
+    else:
+        hint = " (уровень %d выбран)" % level if level else ""
+        send_message(chat_id, "🦧 Пришли видео следующим сообщением%s." % hint, business=business)
+
+
+def take_shakal_video(chat_id, msg, business=None):
+    """A video arrived while /shakal is waiting for one."""
+    item = pending_shakal_fresh(chat_id)
+    media = message_media(msg)
+    if not item or not media:
+        return False
+    item["media"] = media
+    item["ts"] = time.time()
+    if item.get("level") is not None:
+        level = item["level"]
+        pending_shakal.pop(chat_id, None)
+        threading.Thread(target=process_shakal, args=(chat_id, media, level, business),
+                         daemon=True).start()
+    else:
+        send_message(chat_id, "🦧 Видео получил. Выбери уровень шакала:", shakal_keyboard(),
+                     business=business)
+    return True
 
 
 def shakal_params(level):
@@ -2521,14 +2603,7 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
                 send_message(chat_id, "Не вышло: нужны права админа.")
         return True
     if cmd == "shakal":
-        media = replied_video(msg)
-        if not media:
-            send_message(chat_id, "🦧 Ответь командой на видео: <code>/shakal</code> или <code>/shakal 5</code> "
-                                  "(сила качества 1–5, видео до 20 МБ).")
-        else:
-            level = clamp_count(arg, default=3, lo=1, hi=5)
-            threading.Thread(target=process_shakal, args=(chat_id, media, level),
-                             daemon=True).start()
+        start_shakal_command(chat_id, msg, arg)
         return True
     if cmd == "anim":
         content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
@@ -2548,7 +2623,8 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
         threading.Thread(target=play_frames, args=(chat_id, ANIMATIONS[cmd]()), daemon=True).start()
         return True
     if cmd == "cancel":
-        if pending_effects.pop((chat_id, uid), None):
+        had = pending_effects.pop((chat_id, uid), None) or pending_shakal.pop(chat_id, None)
+        if had:
             send_message(chat_id, "Ок, отменил.")
         return True
     if cmd == "clear":
@@ -2832,6 +2908,7 @@ def handle_message(msg):
     uid = user.get("id", 0)
     name = user.get("first_name") or "Игрок"
     record_id(chat_id, msg.get("message_id"))
+    remember_media(chat_id, msg)
     if chat_id:
         known_chats[chat_id] = {"title": chat.get("title") or name,
                                 "type": chat.get("type") or "private",
@@ -2854,7 +2931,7 @@ def handle_message(msg):
                 dev_connect(chat_id, target, by=uid)
         return
 
-    text = (msg.get("text") or "").strip()
+    text = (msg.get("text") or msg.get("caption") or "").strip()
     pd = pending_dev.get((chat_id, uid)) if is_dev(uid) else None
     if pd:  # dev panel asked for a new label / prank text
         del pending_dev[(chat_id, uid)]
@@ -2899,6 +2976,8 @@ def handle_message(msg):
         if deleted:
             return
     if not text.startswith("/"):
+        if take_shakal_video(chat_id, msg):  # video sent after /shakal
+            return
         if is_dev(uid) and dev_target:  # developer writes into the chat
             res = send_message(dev_target, dev_prefix() + html.escape(text))
             if res and res.get("message_id") and dev_target < 0:
@@ -2926,7 +3005,9 @@ def handle_message(msg):
     if handle_dev_command(cmd, arg, text, chat_id, uid, name):
         return
     if handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
-        if cmd in EFFECT_COMMANDS:  # keep only the animation, drop the command
+        # keep only the animation, drop the command (never the source video itself)
+        if cmd in EFFECT_COMMANDS and not (cmd == "shakal" and message_media(msg)
+                                           and not replied_video(msg)):
             api_call("deleteMessage", {"chat_id": chat_id, "message_id": msg.get("message_id")})
         return
     if cmd == "start" and arg.startswith("D"):  # friend opened a duel invite link
@@ -3054,6 +3135,19 @@ def handle_callback(cq):
             return
         answer_callback(cb_id)
         dev_disconnect(chat_id)
+        return
+    if data.startswith("shakal_lvl:"):
+        level = clamp_count(data.split(":", 1)[1], default=3, lo=1, hi=5)
+        item = pending_shakal_fresh(chat_id)
+        if not item or not item.get("media"):
+            answer_callback(cb_id, "Сначала пришли видео", alert=True)
+            return
+        media = item["media"]
+        pending_shakal.pop(chat_id, None)
+        answer_callback(cb_id, "🦧 Шакал x%d" % level)
+        threading.Thread(target=process_shakal,
+                         args=(chat_id, media, level, cq.get("business_connection_id")),
+                         daemon=True).start()
         return
     if data == "effectsmenu":
         answer_callback(cb_id)
@@ -3479,7 +3573,7 @@ def handle_business_message(msg):
     """
     conn = msg.get("business_connection_id")
     chat_id = (msg.get("chat") or {}).get("id")
-    text = (msg.get("text") or "").strip()
+    text = (msg.get("text") or msg.get("caption") or "").strip()
     user = msg.get("from") or {}
     uid = user.get("id", 0)
     name = user.get("first_name") or "Игрок"
@@ -3490,6 +3584,7 @@ def handle_business_message(msg):
         if len(business_cache) > 500:
             for k in list(business_cache)[:100]:
                 business_cache.pop(k, None)
+    remember_media(chat_id, msg)
 
     # mute in private chats = auto-delete: the restricted person's messages vanish
     # (the counter-mute command itself is always let through)
@@ -3505,6 +3600,8 @@ def handle_business_message(msg):
             return
 
     if not text.startswith("/"):
+        if take_shakal_video(chat_id, msg, conn):  # video sent after /shakal
+            return
         eff = take_pending_effect(chat_id, uid)
         if eff:
             run_effect(chat_id, eff, text[:80], conn)
@@ -3615,17 +3712,11 @@ def handle_business_message(msg):
             save_muted()
             send_message(chat_id, "🔊 Мут снят.", business=conn)
         return
-    if cmd == "shakal":  # video downgrade works in automation chats too
-        api_call("deleteBusinessMessages",
-                 {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
-        media = replied_video(msg)
-        if not media:
-            send_message(chat_id, "🦧 Ответь командой на видео: <code>/shakal</code> или <code>/shakal 5</code>",
-                         business=conn)
-        else:
-            level = clamp_count(arg, default=3, lo=1, hi=5)
-            threading.Thread(target=process_shakal, args=(chat_id, media, level, conn),
-                             daemon=True).start()
+    if cmd == "shakal":  # interactive: /shakal -> send video -> pick level buttons
+        if not message_media(msg):  # a caption command would delete the source video
+            api_call("deleteBusinessMessages",
+                     {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
+        start_shakal_command(chat_id, msg, arg, business=conn)
         return
     if cmd in CMD_TO_GAME:  # games work in chat-automation conversations too
         with lock:

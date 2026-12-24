@@ -489,6 +489,28 @@ def test_shakal():
     finally:
         bot.send_message = orig
     assert sent and "20 МБ" in sent[0]
+    # interactive flow: /shakal -> send video -> pick level with a button
+    bot.pending_shakal.clear()
+    bot.recent_media.clear()
+    processed = []
+    orig_send, orig_proc = bot.send_message, bot.process_shakal
+    bot.send_message = lambda chat_id, text, kb=None, business=None: sent.append((text, kb)) or True
+    bot.process_shakal = lambda *a, **k: processed.append((a, k)) or True
+    try:
+        bot.handle_message({"message_id": 1, "chat": {"id": 5, "type": "private"},
+                            "from": {"id": 1, "first_name": "Ann"}, "text": "/shakal"})
+        assert 5 in bot.pending_shakal and bot.pending_shakal[5]["media"] is None
+        bot.handle_message({"message_id": 2, "chat": {"id": 5, "type": "private"},
+                            "from": {"id": 1, "first_name": "Ann"},
+                            "video": {"file_id": "vid1", "file_size": 1000}})
+        assert bot.pending_shakal[5]["media"]["file_id"] == "vid1"   # waiting for a level
+        bot.handle_callback({"id": "cb", "data": "shakal_lvl:5", "from": {"id": 1, "first_name": "Ann"},
+                             "message": {"message_id": 3, "chat": {"id": 5, "type": "private"}}})
+        time.sleep(0.3)
+    finally:
+        bot.send_message, bot.process_shakal = orig_send, orig_proc
+    assert processed and processed[0][0][1]["file_id"] == "vid1" and processed[0][0][2] == 5
+    bot.pending_shakal.clear()
     # real ffmpeg run on a tiny generated video (skipped if ffmpeg is absent)
     exe = bot.ffmpeg_exe()
     if exe:
