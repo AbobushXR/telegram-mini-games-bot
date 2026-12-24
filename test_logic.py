@@ -678,6 +678,37 @@ def test_big_additions():
     assert meme[:2] == b"\xff\xd8"
 
 
+def test_button_mode():
+    bot.DEV_ID = None
+    plain = str(bot.main_reply_keyboard(9))
+    assert "Разработчик" not in plain
+    bot.DEV_ID = 1
+    assert "Разработчик" in str(bot.main_reply_keyboard(1))
+    sent = []
+    orig = bot.send_message
+    bot.send_message = lambda chat_id, text, kb=None, business=None: sent.append((text, kb)) or True
+    try:
+        bot.handle_tool_command("buttons", "on", "/buttons", {"chat": {"id": 5}}, 5, 1, "Dev", True)
+        assert (5, 1) in bot.button_mode
+        assert sent[-1][1].get("is_persistent") is True
+        sent.clear()
+        assert bot.handle_button_text(bot.BTN_DEV, 5, 1, "Dev")   # dev panel opens
+        assert sent and "Режим разработчика" in sent[0][0]
+        sent.clear()
+        assert bot.handle_button_text(bot.BTN_GAMES, 5, 1, "Dev")
+        assert sent and "Выбери игру" in sent[0][0]
+        sent.clear()
+        assert bot.handle_button_text(bot.BTN_DEV, 5, 9, "Stranger")  # not a developer: nothing
+        assert not sent
+        assert bot.handle_button_text(bot.BTN_OFF, 5, 1, "Dev")
+        assert (5, 1) not in bot.button_mode
+        assert sent[-1][1] == {"remove_keyboard": True}
+    finally:
+        bot.send_message = orig
+        bot.button_mode.discard((5, 1))
+        bot.DEV_ID = None
+
+
 def test_secretary_instruction():
     bot.BOT_USERNAME = "MySuperGame2026_bot"
     t = bot.secretary_text()
@@ -851,6 +882,7 @@ if __name__ == "__main__":
     test_clear_chat(); print("clear chat OK")
     test_connect_group(); print("connect to group OK")
     test_secretary_instruction(); print("secretary instruction OK")
+    test_button_mode(); print("button mode OK")
     test_big_additions(); print("big additions OK")
     test_tts(); print("text-to-speech OK")
     test_whatsapp(); print("whatsapp adapter OK")

@@ -99,6 +99,7 @@ def trigger_reply(chat_id, text):
     return None
 spam_flags = {}           # chat_id -> threading.Event to stop a running /spam
 pending_effects = {}      # (chat_id, user_id) -> (effect cmd, ts): waiting for the text
+button_mode = set()       # (chat_id, user_id) with the persistent button panel on
 business_conns = {}       # user_id -> business connection id (chat automation)
 business_cache = {}       # (chat_id, message_id) -> (sender name, text, ts, sender id): for restore
 recent_media = {}         # chat_id -> (media dict, ts): last video seen, for /shakal without reply
@@ -1793,6 +1794,7 @@ def menu_keyboard():
         [btn("✨ Эффекты", "effectsmenu"), btn("🎲 Развлечения", "funmenu")],
         [btn("👥 Дуэль с другом в личке (1 на 1)", "duelmenu")],
         [btn("🛠 Инструменты чата", "toolsmenu"), btn("📜 Все команды", "allcmds")],
+        [btn("⌨️ Кнопочный режим", "btnmode")],
     ])
 
 
@@ -1817,6 +1819,62 @@ def fun_keyboard():
         [btn("🤖 Нейросеть", "fxp:ai"), btn("🎨 Картинка (ИИ)", "fxp:aiimage")],
         [btn("◀️ В меню", "menu")],
     ])
+
+
+BTN_GAMES, BTN_EFFECTS, BTN_FUN, BTN_TOOLS = "🎮 Игры", "✨ Эффекты", "🎲 Развлечения", "🛠 Инструменты"
+BTN_CMDS, BTN_DUEL, BTN_DEV, BTN_OFF = "📜 Все команды", "👥 Дуэль", "👨‍💻 Разработчик", "🔕 Выключить кнопки"
+BUTTON_LABELS = {BTN_GAMES, BTN_EFFECTS, BTN_FUN, BTN_TOOLS, BTN_CMDS, BTN_DUEL, BTN_DEV, BTN_OFF}
+
+
+def main_reply_keyboard(uid):
+    rows = [[{"text": BTN_GAMES}, {"text": BTN_EFFECTS}],
+            [{"text": BTN_FUN}, {"text": BTN_TOOLS}],
+            [{"text": BTN_DUEL}, {"text": BTN_CMDS}]]
+    if is_dev(uid):
+        rows.append([{"text": BTN_DEV}])
+    rows.append([{"text": BTN_OFF}])
+    return {"keyboard": rows, "resize_keyboard": True, "is_persistent": True}
+
+
+def send_button_mode(chat_id, uid, business=None):
+    button_mode.add((chat_id, uid))
+    return send_message(chat_id, "⌨️ Кнопочный режим включён: всё меню — кнопками внизу, команды не нужны.",
+                        kb=main_reply_keyboard(uid), business=business)
+
+
+def turn_off_buttons(chat_id, uid, business=None):
+    button_mode.discard((chat_id, uid))
+    return send_message(chat_id, "🔕 Кнопочный режим выключен. Вернуть: /buttons",
+                        kb={"remove_keyboard": True}, business=business)
+
+
+def handle_button_text(text, chat_id, uid, name, business=None):
+    """Persistent-keyboard taps (and the same words typed) open the same menus."""
+    if text not in BUTTON_LABELS:
+        return False
+    if text == BTN_OFF:
+        turn_off_buttons(chat_id, uid, business=business)
+    elif text == BTN_GAMES:
+        send_message(chat_id, MENU_TEXT, menu_keyboard(), business=business)
+    elif text == BTN_EFFECTS:
+        send_message(chat_id, "✨ <b>Эффекты</b>", effects_keyboard(), business=business)
+    elif text == BTN_FUN:
+        send_message(chat_id, "🎲 <b>Развлечения</b>", fun_keyboard(), business=business)
+    elif text == BTN_TOOLS:
+        send_message(chat_id, TOOLS_TEXT, tools_keyboard(), business=business)
+    elif text == BTN_CMDS:
+        send_message(chat_id, ALL_COMMANDS_TEXT, business=business)
+    elif text == BTN_DUEL:
+        if business or chat_id > 0:
+            send_message(chat_id, DUEL_TEXT, duel_menu_keyboard(), business=business)
+        else:
+            send_message(chat_id, "👥 Дуэль — только в личке с ботом: открой его и нажми /duo")
+    elif text == BTN_DEV:
+        if business:  # the dev panel belongs in the bot's own private chat
+            return True
+        if is_dev(uid):
+            handle_dev_command("dev", "", "/dev", chat_id, uid, name)
+    return True
 
 
 def tools_keyboard():
@@ -3235,6 +3293,15 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
         send_message(chat_id, "Чат: <code>%s</code>\nТы: <code>%s</code> (%s)" %
                      (chat_id, uid, html.escape(name)))
         return True
+    if cmd in ("buttons", "btnmode"):
+        if not is_private:
+            send_message(chat_id, "⌨️ Кнопочный режим — в личке с ботом.")
+            return True
+        if arg.lower() in ("off", "выкл", "0") or ((chat_id, uid) in button_mode and arg.lower() not in ("on", "вкл", "1")):
+            turn_off_buttons(chat_id, uid)
+        else:
+            send_button_mode(chat_id, uid)
+        return True
     reply = fun_command(cmd, arg, text)
     if reply:
         send_message(chat_id, reply)
@@ -3900,6 +3967,9 @@ def handle_message(msg):
         else:
             api_call("deleteMessage", {"chat_id": chat_id, "message_id": msg.get("message_id")})
             return
+    if text in BUTTON_LABELS and (chat_id > 0 or (chat_id, uid) in button_mode):
+        if handle_button_text(text, chat_id, uid, name):
+            return
     if not user.get("is_bot") and not text.startswith("/"):
         if (chat_id in link_filter and re.search(r"https?://|www\.|t\.me/|telegram\.me/", text.lower())
                 and not is_chat_admin(chat_id, uid)):
@@ -4118,6 +4188,16 @@ def handle_callback(cq):
         if (msg.get("message_id")):
             edit_message(chat_id, msg["message_id"], "✅ Проверка пройдена, %s может писать." %
                          html.escape(name), business=cq.get("business_connection_id"))
+        return
+    if data == "btnmode":
+        if (msg.get("chat") or {}).get("type") != "private":
+            answer_callback(cb_id, "⌨️ Кнопочный режим — в личке с ботом", alert=True)
+            return
+        answer_callback(cb_id)
+        if (chat_id, uid) in button_mode:
+            turn_off_buttons(chat_id, uid)
+        else:
+            send_button_mode(chat_id, uid)
         return
     if data == "effectsmenu":
         answer_callback(cb_id)
@@ -4665,6 +4745,8 @@ def handle_business_message(msg):
             return
 
     if not text.startswith("/"):
+        if handle_button_text(text, chat_id, uid, name, business=conn):
+            return
         if take_shakal_video(chat_id, msg, conn):  # video sent after /shakal
             return
         treply = trigger_reply(chat_id, text)
@@ -4820,6 +4902,10 @@ def handle_business_message(msg):
             muted.pop((chat_id, target), None)
             save_muted()
             send_message(chat_id, "🔊 Мут снят.", business=conn)
+        return
+    if cmd in ("buttons", "btnmode"):
+        send_message(chat_id, "⌨️ Кнопочный режим включается в личке с ботом: /buttons у @%s" %
+                     (BOT_USERNAME or "MySuperGame2026_bot"), business=conn)
         return
     if cmd in VOICE_COMMANDS:  # read text aloud in automation chats too
         api_call("deleteBusinessMessages",
