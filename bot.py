@@ -2961,7 +2961,7 @@ def _agnes_video(prompt, out_path, status_cb=None):
             print("[agnes] create HTTP %s: %s" % (e.code, detail[:200]))
             if e.code == 503 or "queue" in detail.lower():
                 if status_cb:
-                    status_cb("🎬 Бесплатная очередь переполнена, повторяю…")
+                    status_cb("🎬 Бесплатная очередь переполнена, повторяю… (попытка %d/8)" % (attempt + 1))
                 time.sleep(30)
                 continue
             return False
