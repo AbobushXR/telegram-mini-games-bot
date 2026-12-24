@@ -2948,7 +2948,28 @@ def _agnes_video(prompt, out_path, status_cb=None):
         return False
     payload = {"model": "agnes-video-2.5-flash", "prompt": prompt[:2000],
                "seconds": "5", "mode": "text", "size": "720P", "aspect_ratio": "16:9"}
-    created = _http_json("POST", "https://apihub.agnes-ai.com/v1/videos", payload, key=key)
+    created = None
+    for attempt in range(8):  # free tier queue is often full: wait and retry
+        try:
+            created = _http_json("POST", "https://apihub.agnes-ai.com/v1/videos", payload, key=key)
+            break
+        except urllib.error.HTTPError as e:
+            try:
+                detail = e.read().decode(errors="ignore")
+            except Exception:
+                detail = ""
+            print("[agnes] create HTTP %s: %s" % (e.code, detail[:200]))
+            if e.code == 503 or "queue" in detail.lower():
+                if status_cb:
+                    status_cb("🎬 Бесплатная очередь переполнена, повторяю…")
+                time.sleep(30)
+                continue
+            return False
+        except Exception as e:
+            print("[agnes] create failed:", e)
+            time.sleep(10)
+    if not created:
+        return False
     video_id = created.get("video_id") or created.get("id") or created.get("task_id")
     if not video_id:
         print("[agnes] no video_id:", str(created)[:300])

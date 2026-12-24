@@ -844,6 +844,22 @@ def test_ai_video_and_animate():
         bot._http_json = fake_agnes
         bot._download_url = lambda url, path, timeout=180: True
         assert bot.generate_real_video("кот бежит", "/tmp/x.mp4")
+        # queue-full on create: bot waits and retries instead of failing
+        import io as _io
+        import urllib.error as _ue
+        tries = {"n": 0}
+
+        def flaky_agnes(method, url, payload=None, key=None, timeout=60):
+            if method == "POST":
+                tries["n"] += 1
+                if tries["n"] < 3:
+                    raise _ue.HTTPError(url, 503, "full", {}, _io.BytesIO(b'{"code":"video_queue_full"}'))
+                return {"video_id": "v9"}
+            return {"status": "completed", "url": "https://example.com/v.mp4"}
+
+        bot._http_json = flaky_agnes
+        assert bot._agnes_video("кот бежит", "/tmp/x.mp4")
+        assert tries["n"] == 3
         assert calls[0][2]["model"] == "agnes-video-2.5-flash" and calls[0][2]["size"] == "720P"
         os.environ.pop("AGNES_API_KEY", None)
         os.environ["ZHIPU_API_KEY"] = "test-key"
