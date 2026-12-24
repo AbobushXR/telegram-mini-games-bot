@@ -541,6 +541,51 @@ def test_shakal():
                                    "-an", dst],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             assert proc.returncode == 0 and os.path.getsize(dst) > 0
+    # full run: status bar while downloading/processing/sending, then cleaned up
+    assert "[░░░░░░░░░░] 0%" in bot.shakal_status(0, "x")
+    assert "[█████░░░░░] 50%" in bot.shakal_status(50, "x")
+    if exe:
+        import urllib.request as _ur
+        with tempfile.TemporaryDirectory() as d:
+            src = d + "/in.mp4"
+            subprocess.run([exe, "-y", "-f", "lavfi", "-i", "testsrc=duration=1:size=320x240:rate=10",
+                            "-c:v", "libx264", "-pix_fmt", "yuv420p", src],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            data = open(src, "rb").read()
+
+            class FakeResp:
+                headers = {}
+
+                def __init__(self):
+                    self.pos = 0
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def read(self, n=-1):
+                    chunk = data[self.pos:self.pos + n] if n and n > 0 else data[self.pos:]
+                    self.pos += len(chunk)
+                    return chunk
+
+            edits, sent_videos, deleted = [], [], []
+            orig = (bot.api_call, bot.send_message, bot.edit_message,
+                    bot.delete_message, bot.send_video_file, _ur.urlopen)
+            bot.api_call = lambda m, p=None, timeout=35: {"file_path": "x.mp4"} if m == "getFile" else None
+            bot.send_message = lambda chat_id, text, kb=None, business=None: {"message_id": 99}
+            bot.edit_message = lambda chat_id, mid, text, kb=None, business=None: edits.append(text) or True
+            bot.delete_message = lambda chat_id, mid: deleted.append(mid) or True
+            bot.send_video_file = lambda chat_id, path, caption, business=None: sent_videos.append(path) or True
+            _ur.urlopen = lambda url, timeout=90: FakeResp()
+            try:
+                bot.process_shakal(5, {"file_id": "v", "file_size": len(data)}, 5)
+            finally:
+                (bot.api_call, bot.send_message, bot.edit_message,
+                 bot.delete_message, bot.send_video_file, _ur.urlopen) = orig
+            assert sent_videos and deleted == [99]
+            assert any("30%" in e or "35%" in e for e in edits) and any("80%" in e for e in edits)
 
 
 def test_secretary_instruction():

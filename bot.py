@@ -27,6 +27,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -1903,6 +1904,30 @@ def shakal_filter(level):
             "noise=alls=45:allf=t,format=yuv420p" % (fps, width))
 
 
+def shakal_status(pct, label):
+    pct = max(0, min(int(pct), 100))
+    filled = int(pct / 10)
+    bar = "█" * filled + "░" * (10 - filled)
+    return "🦧 [%s] %d%%\n%s" % (bar, pct, label)
+
+
+def encode_shakal(exe, inp, outp, level, simple=False):
+    _w, _fps, crf = shakal_params(level)
+    if simple:  # fallback: smaller, no upscale, no audio
+        vfilter = "fps=8,scale=320:-2:flags=neighbor,noise=alls=30:allf=t,format=yuv420p"
+        args = [exe, "-y", "-i", inp, "-vf", vfilter, "-an",
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "42", outp]
+    else:
+        args = [exe, "-y", "-i", inp, "-vf", shakal_filter(level),
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", str(crf),
+                "-c:a", "aac", "-b:a", "32k", "-movflags", "+faststart", outp]
+    proc = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+    if proc.returncode != 0:
+        print("[shakal] ffmpeg:", proc.stderr.decode(errors="ignore")[-500:])
+        return False
+    return os.path.exists(outp) and os.path.getsize(outp) > 0
+
+
 def send_video_file(chat_id, path, caption, business=None):
     boundary = "----shakal" + uuid.uuid4().hex
     parts = []
@@ -1920,8 +1945,19 @@ def send_video_file(chat_id, path, caption, business=None):
     req = urllib.request.Request(API + "sendVideo", data=b"".join(parts), method="POST",
                                  headers={"Content-Type": "multipart/form-data; boundary=" + boundary})
     try:
-        with urllib.request.urlopen(req, timeout=120) as r:
-            return r.status == 200
+        with urllib.request.urlopen(req, timeout=180) as r:
+            body = r.read().decode(errors="ignore")
+            ok = r.status == 200 and '"ok":true' in body.replace(" ", "")
+            if not ok:
+                print("[shakal] sendVideo rejected:", body[:400])
+            return ok
+    except urllib.error.HTTPError as e:
+        try:
+            detail = e.read().decode(errors="ignore")
+        except Exception:
+            detail = ""
+        print("[shakal] sendVideo HTTP %s: %s" % (e.code, detail[:400]))
+        return False
     except Exception as e:
         print("[shakal] sendVideo:", e)
         return False
@@ -1939,29 +1975,68 @@ def process_shakal(chat_id, media, level, business=None):
     if not info or not info.get("file_path"):
         send_message(chat_id, "🦧 Не смог получить файл видео.", business=business)
         return
-    _w, _fps, crf = shakal_params(level)
-    tmp = tempfile.mkdtemp(prefix="shakal_")
-    inp, outp = os.path.join(tmp, "in.mp4"), os.path.join(tmp, "shakal.mp4")
-    try:
-        url = "https://api.telegram.org/file/bot%s/%s" % (TOKEN, info["file_path"])
-        with urllib.request.urlopen(url, timeout=90) as r, open(inp, "wb") as f:
-            shutil.copyfileobj(r, f, 1024 * 256)
-        proc = subprocess.run(
-            [exe, "-y", "-i", inp, "-vf", shakal_filter(level),
-             "-c:v", "libx264", "-preset", "ultrafast", "-crf", str(crf),
-             "-c:a", "aac", "-b:a", "32k", "-movflags", "+faststart", outp],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
-        if proc.returncode != 0 or not os.path.exists(outp):
-            print("[shakal] ffmpeg:", proc.stderr.decode(errors="ignore")[-500:])
-            send_message(chat_id, "🦧 Не вышло обработать это видео.", business=business)
+
+    status_mid = None
+    last_edit = [0.0]
+
+    def set_status(pct, label, force=False):
+        nonlocal status_mid
+        now = time.monotonic()
+        if status_mid is None:
+            res = send_message(chat_id, shakal_status(pct, label), business=business)
+            if res and res.get("message_id"):
+                status_mid = res["message_id"]
+                last_edit[0] = now
             return
-        if send_video_file(chat_id, outp, "🦧 Шакал x%d" % level, business=business):
-            record_id(chat_id, None)
-        else:
-            send_message(chat_id, "🦧 Не смог отправить готовое видео.", business=business)
+        if force or now - last_edit[0] >= 0.9:
+            edit_message(chat_id, status_mid, shakal_status(pct, label), business=business)
+            last_edit[0] = now
+
+    def finish_status(text):
+        if status_mid:
+            edit_message(chat_id, status_mid, text, business=business)
+
+    tmp = tempfile.mkdtemp(prefix="shakal_")
+    inp = os.path.join(tmp, "in.mp4")
+    outp = os.path.join(tmp, "shakal.mp4")
+    try:
+        set_status(0, "Скачиваю видео…", force=True)
+        url = "https://api.telegram.org/file/bot%s/%s" % (TOKEN, info["file_path"])
+        total = media.get("file_size") or 0
+        done = 0
+        with urllib.request.urlopen(url, timeout=90) as r, open(inp, "wb") as f:
+            total = total or int(r.headers.get("Content-Length") or 0)
+            while True:
+                chunk = r.read(256 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+                done += len(chunk)
+                if total:
+                    set_status(int(done / total * 30), "Скачиваю видео…")
+        set_status(35, "Шакалю…", force=True)
+        if not encode_shakal(exe, inp, outp, level):
+            finish_status("🦧 Не вышло обработать это видео.")
+            return
+        set_status(80, "Отправляю шакальное видео…", force=True)
+        if not send_video_file(chat_id, outp, "🦧 Шакал x%d" % level, business=business):
+            # one simpler retry: smaller, no upscale, no audio
+            set_status(85, "Отправляю попроще…", force=True)
+            out2 = os.path.join(tmp, "shakal2.mp4")
+            if not (encode_shakal(exe, inp, out2, level, simple=True)
+                    and send_video_file(chat_id, out2, "🦧 Шакал x%d" % level, business=business)):
+                finish_status("🦧 Не смог отправить готовое видео.")
+                return
+        # success: drop the status message, the video speaks for itself
+        if status_mid:
+            if business:
+                api_call("deleteBusinessMessages",
+                         {"business_connection_id": business, "message_ids": [status_mid]})
+            else:
+                delete_message(chat_id, status_mid)
     except Exception as e:
         print("[shakal]", e)
-        send_message(chat_id, "🦧 Ошибка обработки видео.", business=business)
+        finish_status("🦧 Ошибка обработки видео.")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
