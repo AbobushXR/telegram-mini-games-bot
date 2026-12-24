@@ -819,6 +819,30 @@ def test_slideshow():
     bot.pending_slideshow.clear()
 
 
+def test_ai_video_and_animate():
+    scenes = bot.ai_video_scenes("Спанч Боб в бункере. Он смеётся!")
+    assert len(scenes) == 2 and "Спанч Боб в бункере" in scenes[0]
+    assert len(bot.ai_video_scenes("Кот в космосе")) == 3
+    args = bot.animate_args("ffmpeg", "in.jpg", "voice.mp3", "out.mp4", 4.0)
+    joined = " ".join(args)
+    assert "zoompan=" in joined and "fade=t=out" in joined and "1:a" in args
+    # menu button -> next text message becomes the video prompt
+    bot.pending_prompts.clear()
+    bot.pending_prompts[5] = ("aivideo", time.time())
+    calls = []
+    orig = bot.process_ai_video
+    bot.process_ai_video = lambda *a, **k: calls.append((a, k)) or True
+    try:
+        bot.handle_message({"message_id": 1, "chat": {"id": 5, "type": "private"},
+                            "from": {"id": 1, "first_name": "Ann"},
+                            "text": "Спанч Боб в бункере"})
+        time.sleep(0.3)
+    finally:
+        bot.process_ai_video = orig
+    assert calls and calls[0][0][2] == "Спанч Боб в бункере"
+    bot.pending_prompts.clear()
+
+
 def test_secretary_instruction():
     bot.BOT_USERNAME = "MySuperGame2026_bot"
     t = bot.secretary_text()
@@ -992,6 +1016,7 @@ if __name__ == "__main__":
     test_clear_chat(); print("clear chat OK")
     test_connect_group(); print("connect to group OK")
     test_secretary_instruction(); print("secretary instruction OK")
+    test_ai_video_and_animate(); print("ai video + animate OK")
     test_slideshow(); print("slideshow OK")
     test_photo_media(); print("photo media OK")
     test_audio_shakal(); print("audio shakal OK")

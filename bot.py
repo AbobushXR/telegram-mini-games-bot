@@ -99,6 +99,7 @@ def trigger_reply(chat_id, text):
     return None
 spam_flags = {}           # chat_id -> threading.Event to stop a running /spam
 pending_effects = {}      # (chat_id, user_id) -> (effect cmd, ts): waiting for the text
+pending_prompts = {}      # chat_id -> (kind, ts): waiting for a prompt/photo from menu buttons
 button_mode = set()       # (chat_id, user_id) with the persistent button panel on
 business_conns = {}       # user_id -> business connection id (chat automation)
 business_cache = {}       # (chat_id, message_id) -> (sender name, text, ts, sender id): for restore
@@ -1810,6 +1811,7 @@ def effects_keyboard():
         [btn("🔊 Озвучить текст", "fxp:voice"), btn("🎤 Своим голосом", "myvoicemenu")],
         [btn("🦧 Шакал видео", "shakalmenu"), btn("🔉 Шакал аудио", "audiomenu")],
         [btn("🎬 Видео из фото с озвучкой", "slideshowmenu")],
+        [btn("🤖 Сгенерировать видео", "aivideomenu"), btn("🖼 Оживить фото", "animatemenu")],
         [btn("◀️ В меню", "menu")],
     ])
 
@@ -2838,6 +2840,215 @@ def probe_duration(exe, path):
         return 0.0
 
 
+def finish_slideshow_media(chat_id, tmp, paths, kinds, text, business=None,
+                           status_mid=None, caption_prefix="🎬 Слайдшоу"):
+    """TTS + encode + send for already-downloaded media files."""
+    exe = ffmpeg_exe()
+
+    def fail(msg_text):
+        if status_mid:
+            edit_message(chat_id, status_mid, msg_text, business=business)
+        else:
+            send_message(chat_id, msg_text, business=business)
+
+    if not exe:
+        fail("🎬 ffmpeg не найден на сервере.")
+        return False
+    audio_path = None
+    total = 0.0
+    if text:
+        apath = os.path.join(tmp, "voice.mp3")
+        if make_tts_audio(text[:1000], apath, "ru-RU-SvetlanaNeural"):
+            audio_path = apath
+            total = probe_duration(exe, apath)
+    if not total:
+        total = 3.0 * len(paths)
+    per_dur = max(0.5, total / len(paths))
+    outp = os.path.join(tmp, "slideshow.mp4")
+    proc = subprocess.run(slideshow_args(exe, paths, audio_path, outp, per_dur, kinds),
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
+    if proc.returncode != 0 or not os.path.exists(outp):
+        print("[slideshow] ffmpeg:", proc.stderr.decode(errors="ignore")[-500:])
+        fail("🎬 Не вышло собрать видео.")
+        return False
+    caption = caption_prefix + ("" if audio_path else " (без озвучки)")
+    if send_video_file(chat_id, outp, caption, business=business):
+        if status_mid:
+            if business:
+                api_call("deleteBusinessMessages",
+                         {"business_connection_id": business, "message_ids": [status_mid]})
+            else:
+                delete_message(chat_id, status_mid)
+        return True
+    fail("🎬 Не смог отправить готовое видео.")
+    return False
+
+
+def ai_video_scenes(prompt):
+    sentences = [s.strip() for s in re.split(r"[.!?]+", prompt or "") if len(s.strip()) > 3]
+    if len(sentences) >= 2:
+        return [s + ", cinematic wide shot, very detailed" for s in sentences[:4]]
+    return [prompt + ", wide establishing shot, cinematic",
+            prompt + ", close-up detail, cinematic",
+            prompt + ", dramatic lighting, cinematic"]
+
+
+def download_ai_image(prompt, path):
+    for attempt in range(2):
+        try:
+            q = urllib.parse.quote(prompt, safe="")
+            url = ("https://image.pollinations.ai/prompt/%s"
+                   "?width=768&height=768&nologo=true&model=flux" % q)
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=120) as r:
+                data = r.read()
+            if len(data) > 1000:
+                open(path, "wb").write(data)
+                return True
+        except Exception as e:
+            print("[aivideo] image attempt", attempt, "failed:", e)
+            time.sleep(12 if attempt == 0 else 0)
+    return False
+
+
+def process_ai_video(chat_id, msg, prompt, business=None):
+    status = send_message(chat_id, "🎬 Генерирую видео…", business=business)
+    status_mid = status.get("message_id") if status else None
+
+    def set_status(text):
+        if status_mid:
+            edit_message(chat_id, status_mid, text, business=business)
+
+    tmp = tempfile.mkdtemp(prefix="aivideo_")
+    try:
+        paths, kinds = [], []
+        first = find_media(msg, chat_id, want_photo=True)
+        scenes = ai_video_scenes(prompt)
+        if first:
+            p = download_telegram_media(first, tmp, "scene0.bin")
+            if p:
+                paths.append(p)
+                kinds.append(False)
+                scenes = scenes[1:]  # user's photo covers the first scene
+        for i, scene in enumerate(scenes):
+            set_status("🎨 Рисую сцену %d/%d…" % (i + 1, len(scenes) + (1 if paths else 0)))
+            p = os.path.join(tmp, "scene%d.jpg" % (i + 1))
+            if download_ai_image(scene, p):
+                paths.append(p)
+                kinds.append(False)
+            time.sleep(2)
+        if not paths:
+            set_status("🎬 Не смог сгенерировать картинки. Попробуй ещё раз позже.")
+            return
+        set_status("🎬 Собираю видео и озвучку…")
+        finish_slideshow_media(chat_id, tmp, paths, kinds, prompt,
+                               business=business, status_mid=status_mid,
+                               caption_prefix="🎬 Видео сгенерировано")
+    except Exception as e:
+        print("[aivideo]", e)
+        set_status("🎬 Ошибка генерации видео.")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def animate_args(exe, inp, audio_path, outp, dur):
+    dur = max(1.0, min(float(dur or 5.0), 15.0))
+    frames = int(dur * 30)
+    vf = ("scale=1280:1280:force_original_aspect_ratio=increase,crop=1280:1280,"
+          "zoompan=z='min(zoom+0.0012,1.45)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+          ":d=%d:s=720x720:fps=30,fade=t=in:st=0:d=0.5" % frames)
+    if dur > 1.2:
+        vf += ",fade=t=out:st=%.2f:d=0.5" % (dur - 0.5)
+    args = [exe, "-y", "-i", inp]
+    if audio_path:
+        args += ["-i", audio_path]
+    args += ["-filter:v", vf, "-map", "0:v"]
+    if audio_path:
+        args += ["-map", "1:a", "-shortest", "-c:a", "aac", "-b:a", "96k"]
+    else:
+        args += ["-an"]
+    args += ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
+             "-pix_fmt", "yuv420p", "-movflags", "+faststart", outp]
+    return args
+
+
+def process_animate(chat_id, msg, text, business=None):
+    exe = ffmpeg_exe()
+    status = send_message(chat_id, "🎬 Оживляю фото…", business=business)
+    status_mid = status.get("message_id") if status else None
+
+    def fail(msg_text):
+        if status_mid:
+            edit_message(chat_id, status_mid, msg_text, business=business)
+        else:
+            send_message(chat_id, msg_text, business=business)
+
+    if not exe:
+        fail("🎬 ffmpeg не найден на сервере.")
+        return
+    media = find_media(msg, chat_id, want_photo=True)
+    if not media:
+        fail("🎬 Пришли фото или ответь на него: <code>/animate Текст озвучки</code>")
+        return
+    if (media.get("file_size") or 0) > 20_000_000:
+        fail("🎬 Фото больше 20 МБ — бот такое не скачает.")
+        return
+    tmp = tempfile.mkdtemp(prefix="animate_")
+    try:
+        inp = download_telegram_media(media, tmp, "in.bin")
+        if not inp:
+            fail("🎬 Не смог скачать фото.")
+            return
+        audio_path, dur = None, 5.0
+        if text:
+            apath = os.path.join(tmp, "voice.mp3")
+            if make_tts_audio(text[:1000], apath, "ru-RU-SvetlanaNeural"):
+                audio_path = apath
+                dur = probe_duration(exe, apath) or 5.0
+        outp = os.path.join(tmp, "animated.mp4")
+        proc = subprocess.run(animate_args(exe, inp, audio_path, outp, dur),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
+        if proc.returncode != 0 or not os.path.exists(outp):
+            print("[animate] ffmpeg:", proc.stderr.decode(errors="ignore")[-500:])
+            fail("🎬 Не вышло оживить фото.")
+            return
+        if send_video_file(chat_id, outp, "🎬 Ожившее фото", business=business):
+            if status_mid:
+                if business:
+                    api_call("deleteBusinessMessages",
+                             {"business_connection_id": business, "message_ids": [status_mid]})
+                else:
+                    delete_message(chat_id, status_mid)
+        else:
+            fail("🎬 Не смог отправить готовое видео.")
+    except Exception as e:
+        print("[animate]", e)
+        fail("🎬 Ошибка обработки фото.")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def take_pending_prompt(chat_id, msg, text, business=None):
+    """Menu-button flows: next text = video prompt, next photo = animate it."""
+    item = pending_prompts.get(chat_id)
+    if not item or time.time() - item[1] > 600:
+        pending_prompts.pop(chat_id, None)
+        return False
+    kind = item[0]
+    if kind == "aivideo" and text and not text.startswith("/"):
+        pending_prompts.pop(chat_id, None)
+        threading.Thread(target=process_ai_video, args=(chat_id, msg, text, business),
+                         daemon=True).start()
+        return True
+    if kind == "animate" and attached_photo(msg):
+        pending_prompts.pop(chat_id, None)
+        caption = text if text and not text.startswith("/") else ""
+        threading.Thread(target=process_animate, args=(chat_id, msg, caption, business),
+                         daemon=True).start()
+        return True
+    return False
+
+
 def process_slideshow(chat_id, photos, text, business=None):
     exe = ffmpeg_exe()
     status = send_message(chat_id, "🎬 Собираю видео из фото…", business=business)
@@ -2863,33 +3074,8 @@ def process_slideshow(chat_id, photos, text, business=None):
         if not paths:
             fail("🎬 Не смог скачать фото.")
             return
-        audio_path = None
-        total = 0.0
-        if text:
-            apath = os.path.join(tmp, "voice.mp3")
-            if make_tts_audio(text[:1000], apath, "ru-RU-SvetlanaNeural"):
-                audio_path = apath
-                total = probe_duration(exe, apath)
-        if not total:
-            total = 3.0 * len(paths)
-        per_dur = max(0.5, total / len(paths))
-        outp = os.path.join(tmp, "slideshow.mp4")
-        proc = subprocess.run(slideshow_args(exe, paths, audio_path, outp, per_dur, kinds),
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
-        if proc.returncode != 0 or not os.path.exists(outp):
-            print("[slideshow] ffmpeg:", proc.stderr.decode(errors="ignore")[-500:])
-            fail("🎬 Не вышло собрать видео.")
-            return
-        caption = "🎬 Слайдшоу" + ("" if audio_path else " (без озвучки)")
-        if send_video_file(chat_id, outp, caption, business=business):
-            if status_mid:
-                if business:
-                    api_call("deleteBusinessMessages",
-                             {"business_connection_id": business, "message_ids": [status_mid]})
-                else:
-                    delete_message(chat_id, status_mid)
-        else:
-            fail("🎬 Не смог отправить готовое видео.")
+        finish_slideshow_media(chat_id, tmp, paths, kinds, text,
+                               business=business, status_mid=status_mid)
     except Exception as e:
         print("[slideshow]", e)
         fail("🎬 Ошибка сборки видео.")
@@ -4076,6 +4262,20 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
     if cmd in ("voices", "golos"):
         send_message(chat_id, voices_text())
         return True
+    if cmd in ("aivideo", "videogen", "genvideo"):
+        content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        if not content:
+            send_message(chat_id, "Напиши, какое видео сгенерировать: <code>/aivideo Спанч Боб в бункере смеётся</code> "
+                                  "(можно ответом на фото — оно станет первой сценой).")
+        else:
+            threading.Thread(target=process_ai_video, args=(chat_id, msg, content),
+                             daemon=True).start()
+        return True
+    if cmd in ("animate", "animatephoto", "kenburns"):
+        content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        threading.Thread(target=process_animate, args=(chat_id, msg, content),
+                         daemon=True).start()
+        return True
     if cmd in ("slideshow", "videopost"):
         start_slideshow_command(chat_id, msg, arg)
         return True
@@ -4511,6 +4711,8 @@ def handle_message(msg):
         if guess_state.get((chat_id, uid)) and text.isdigit():
             send_message(chat_id, guess_try(chat_id, uid, int(text)))
             return
+        if take_pending_prompt(chat_id, msg, text):  # menu-button flows (aivideo/animate)
+            return
         if take_slideshow_photo(chat_id, msg, text):  # photos for /slideshow
             return
         if take_slideshow_text(chat_id, text):  # narration text for /slideshow
@@ -4749,6 +4951,20 @@ def handle_callback(cq):
             return
         answer_callback(cb_id, "🔊 Шакал аудио x%d" % level)
         launch_audio(chat_id, media, level, cq.get("business_connection_id"))
+        return
+    if data == "aivideomenu":
+        answer_callback(cb_id)
+        pending_prompts[chat_id] = ("aivideo", time.time())
+        send_message(chat_id, "🤖 Напиши следующим сообщением, какое видео сгенерировать "
+                              "(можно с фото ответом — оно станет первой сценой).",
+                     business=cq.get("business_connection_id"))
+        return
+    if data == "animatemenu":
+        answer_callback(cb_id)
+        pending_prompts[chat_id] = ("animate", time.time())
+        send_message(chat_id, "🖼 Пришли фото следующим сообщением — оживлю его в видео "
+                              "(подпись к фото = текст озвучки).",
+                     business=cq.get("business_connection_id"))
         return
     if data == "slideshowmenu":
         answer_callback(cb_id)
@@ -5309,6 +5525,8 @@ def handle_business_message(msg):
     if not text.startswith("/"):
         if handle_button_text(text, chat_id, uid, name, business=conn):
             return
+        if take_pending_prompt(chat_id, msg, text, conn):  # menu-button flows (aivideo/animate)
+            return
         if take_slideshow_photo(chat_id, msg, text, conn):  # photos for /slideshow
             return
         if take_slideshow_text(chat_id, text, conn):  # narration text for /slideshow
@@ -5496,6 +5714,25 @@ def handle_business_message(msg):
         else:
             fn = process_ai_image if cmd in ("aiimage", "aipic") else process_ai
             threading.Thread(target=fn, args=(chat_id, content[:2000], conn), daemon=True).start()
+        return
+    if cmd in ("aivideo", "videogen", "genvideo"):
+        if not attached_photo(msg):
+            api_call("deleteBusinessMessages",
+                     {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
+        content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        if not content:
+            send_message(chat_id, "Напиши: <code>/aivideo описание видео</code>", business=conn)
+        else:
+            threading.Thread(target=process_ai_video, args=(chat_id, msg, content, conn),
+                             daemon=True).start()
+        return
+    if cmd in ("animate", "animatephoto", "kenburns"):
+        if not attached_photo(msg):
+            api_call("deleteBusinessMessages",
+                     {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
+        content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        threading.Thread(target=process_animate, args=(chat_id, msg, content, conn),
+                         daemon=True).start()
         return
     if cmd in ("slideshow", "videopost"):
         start_slideshow_command(chat_id, msg, arg, business=conn)
