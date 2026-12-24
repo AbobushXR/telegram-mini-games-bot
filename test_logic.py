@@ -875,6 +875,11 @@ def test_ai_video_and_animate():
         bot._http_json = fake_zhipu
         assert bot.generate_real_video("кот бежит", "/tmp/x.mp4")
         assert calls[0][2]["model"] == "cogvideox-flash"
+        # with both keys set, Zhipu is tried first
+        os.environ["AGNES_API_KEY"] = "test-key"
+        calls.clear()
+        assert bot.generate_real_video("кот бежит", "/tmp/x.mp4")
+        assert calls[0][2]["model"] == "cogvideox-flash"
     finally:
         bot._http_json, bot._download_url, bot.time.sleep = orig_http, orig_dl, orig_sleep
         os.environ.pop("AGNES_API_KEY", None)

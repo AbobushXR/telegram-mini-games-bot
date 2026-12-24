@@ -3022,19 +3022,22 @@ def _zhipu_video(prompt, out_path, status_cb=None):
 
 
 def generate_real_video(prompt, out_path, status_cb=None):
-    """Real text-to-video via a free Chinese provider key, if one is configured."""
-    if os.environ.get("AGNES_API_KEY", "").strip():
-        try:
-            if _agnes_video(prompt, out_path, status_cb):
-                return True
-        except Exception as e:
-            print("[agnes]", e)
+    """Real text-to-video via a free Chinese provider key, if one is configured.
+
+    Zhipu CogVideoX-Flash goes first (its free tier is not overloaded right
+    now), Agnes Flash is the backup (its free queue is often full)."""
     if os.environ.get("ZHIPU_API_KEY", "").strip():
         try:
             if _zhipu_video(prompt, out_path, status_cb):
                 return True
         except Exception as e:
             print("[zhipu]", e)
+    if os.environ.get("AGNES_API_KEY", "").strip():
+        try:
+            if _agnes_video(prompt, out_path, status_cb):
+                return True
+        except Exception as e:
+            print("[agnes]", e)
     return False
 
 
