@@ -2920,6 +2920,103 @@ def download_ai_image(prompt, path):
     return False
 
 
+def _http_json(method, url, payload=None, key=None, timeout=60):
+    data = json.dumps(payload).encode() if payload is not None else None
+    headers = {"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode(errors="ignore") or "{}")
+
+
+def _download_url(url, path, timeout=180):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as r, open(path, "wb") as f:
+        shutil.copyfileobj(r, f, 1024 * 256)
+    return os.path.exists(path) and os.path.getsize(path) > 1000
+
+
+def split_video_prompt(prompt):
+    visual, sep, narration = (prompt or "").partition("|")
+    return visual.strip(), (narration.strip() or None) if sep else None
+
+
+def _agnes_video(prompt, out_path, status_cb=None):
+    key = os.environ.get("AGNES_API_KEY", "").strip()
+    if not key:
+        return False
+    payload = {"model": "agnes-video-2.5-flash", "prompt": prompt[:2000],
+               "seconds": "5", "mode": "text", "size": "720P", "aspect_ratio": "16:9"}
+    created = _http_json("POST", "https://apihub.agnes-ai.com/v1/videos", payload, key=key)
+    video_id = created.get("video_id") or created.get("id") or created.get("task_id")
+    if not video_id:
+        print("[agnes] no video_id:", str(created)[:300])
+        return False
+    poll_url = ("https://apihub.agnes-ai.com/agnesapi?video_id=%s&model_name=agnes-video-2.5-flash"
+                % urllib.parse.quote(str(video_id), safe=""))
+    for _ in range(90):  # ~15 min max, usually 1-3 min
+        time.sleep(5)
+        data = _http_json("GET", poll_url, key=key)
+        status = str(data.get("status") or "").lower()
+        if status_cb and data.get("progress") is not None:
+            status_cb("🎬 Генерация видео… %s%%" % data.get("progress"))
+        if status == "completed" and data.get("url"):
+            return _download_url(data["url"], out_path)
+        if status in ("failed", "error", "canceled"):
+            print("[agnes] failed:", str(data)[:400])
+            return False
+    print("[agnes] timeout")
+    return False
+
+
+def _zhipu_video(prompt, out_path, status_cb=None):
+    key = os.environ.get("ZHIPU_API_KEY", "").strip()
+    if not key:
+        return False
+    base = os.environ.get("ZHIPU_BASE_URL", "https://open.bigmodel.cn/api/paas/v4").rstrip("/")
+    created = _http_json("POST", base + "/videos/generations",
+                         {"model": "cogvideox-flash", "prompt": prompt[:500],
+                          "size": "1280x720"}, key=key)
+    task_id = created.get("id") or (created.get("data") or {}).get("id")
+    if not task_id:
+        print("[zhipu] no task id:", str(created)[:300])
+        return False
+    for _ in range(60):
+        time.sleep(10)
+        data = _http_json("GET", "%s/async-result/%s" % (base, task_id), key=key)
+        d = data.get("data") or data
+        status = str(d.get("task_status") or d.get("status") or "").upper()
+        if status_cb:
+            status_cb("🎬 Генерация видео (CogVideoX)…")
+        if status in ("SUCCEED", "SUCCESS", "COMPLETED"):
+            results = d.get("video_result") or []
+            url = (results[0] or {}).get("url") if results else d.get("url")
+            return bool(url) and _download_url(url, out_path)
+        if status in ("FAILED", "FAIL", "ERROR"):
+            print("[zhipu] failed:", str(d)[:400])
+            return False
+    print("[zhipu] timeout")
+    return False
+
+
+def generate_real_video(prompt, out_path, status_cb=None):
+    """Real text-to-video via a free Chinese provider key, if one is configured."""
+    if os.environ.get("AGNES_API_KEY", "").strip():
+        try:
+            if _agnes_video(prompt, out_path, status_cb):
+                return True
+        except Exception as e:
+            print("[agnes]", e)
+    if os.environ.get("ZHIPU_API_KEY", "").strip():
+        try:
+            if _zhipu_video(prompt, out_path, status_cb):
+                return True
+        except Exception as e:
+            print("[zhipu]", e)
+    return False
+
+
 def process_ai_video(chat_id, msg, prompt, business=None):
     status = send_message(chat_id, "🎬 Генерирую видео…", business=business)
     status_mid = status.get("message_id") if status else None
@@ -2930,9 +3027,35 @@ def process_ai_video(chat_id, msg, prompt, business=None):
 
     tmp = tempfile.mkdtemp(prefix="aivideo_")
     try:
+        visual_prompt, narration_text = split_video_prompt(prompt)
+        if os.environ.get("AGNES_API_KEY", "").strip() or os.environ.get("ZHIPU_API_KEY", "").strip():
+            set_status("🎬 Генерирую настоящее видео (нейросеть)…")
+            real = os.path.join(tmp, "real.mp4")
+            if generate_real_video(visual_prompt, real, status_cb=set_status):
+                final = real
+                if narration_text:
+                    apath = os.path.join(tmp, "voice.mp3")
+                    if make_tts_audio(narration_text[:1000], apath, "ru-RU-SvetlanaNeural"):
+                        muxed = os.path.join(tmp, "final.mp4")
+                        exe = ffmpeg_exe()
+                        proc = subprocess.run(
+                            [exe, "-y", "-i", real, "-i", apath, "-map", "0:v", "-map", "1:a",
+                             "-shortest", "-c:v", "copy", "-c:a", "aac", muxed],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+                        if proc.returncode == 0 and os.path.exists(muxed):
+                            final = muxed
+                if send_video_file(chat_id, final, "🎬 Видео сгенерировано", business=business):
+                    if status_mid:
+                        if business:
+                            api_call("deleteBusinessMessages",
+                                     {"business_connection_id": business, "message_ids": [status_mid]})
+                        else:
+                            delete_message(chat_id, status_mid)
+                    return
+            set_status("🎬 Настоящая генерация не вышла, собираю слайдшоу…")
         paths, kinds = [], []
         first = find_media(msg, chat_id, want_photo=True)
-        scenes = ai_video_scenes(prompt)
+        scenes = ai_video_scenes(visual_prompt)
         if first:
             p = download_telegram_media(first, tmp, "scene0.bin")
             if p:
@@ -2950,7 +3073,7 @@ def process_ai_video(chat_id, msg, prompt, business=None):
             set_status("🎬 Не смог сгенерировать картинки. Попробуй ещё раз позже.")
             return
         set_status("🎬 Собираю видео и озвучку…")
-        finish_slideshow_media(chat_id, tmp, paths, kinds, prompt,
+        finish_slideshow_media(chat_id, tmp, paths, kinds, narration_text or visual_prompt,
                                business=business, status_mid=status_mid,
                                caption_prefix="🎬 Видео сгенерировано")
     except Exception as e:

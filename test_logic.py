@@ -824,6 +824,49 @@ def test_ai_video_and_animate():
     scenes = bot.ai_video_scenes("Спанч Боб в бункере. Он смеётся!")
     assert len(scenes) == 2 and "Спанч Боб в бункере" in scenes[0]
     assert len(bot.ai_video_scenes("Кот в космосе")) == 3
+    assert bot.split_video_prompt("кот бежит | Кот бежит быстро") == ("кот бежит", "Кот бежит быстро")
+    assert bot.split_video_prompt("просто кот") == ("просто кот", None)
+    # real generators: Agnes (free Flash) and Zhipu CogVideoX-Flash, on mocked HTTP
+    orig_http, orig_dl, orig_sleep = bot._http_json, bot._download_url, bot.time.sleep
+    old_agnes, old_zhipu = os.environ.get("AGNES_API_KEY"), os.environ.get("ZHIPU_API_KEY")
+    bot.time.sleep = lambda *a, **k: None
+    try:
+        os.environ["AGNES_API_KEY"] = "test-key"
+        os.environ.pop("ZHIPU_API_KEY", None)
+        calls = []
+
+        def fake_agnes(method, url, payload=None, key=None, timeout=60):
+            calls.append((method, url, payload))
+            if method == "POST":
+                return {"video_id": "v123"}
+            return {"status": "completed", "url": "https://example.com/v.mp4"}
+
+        bot._http_json = fake_agnes
+        bot._download_url = lambda url, path, timeout=180: True
+        assert bot.generate_real_video("кот бежит", "/tmp/x.mp4")
+        assert calls[0][2]["model"] == "agnes-video-2.5-flash" and calls[0][2]["size"] == "720P"
+        os.environ.pop("AGNES_API_KEY", None)
+        os.environ["ZHIPU_API_KEY"] = "test-key"
+        calls.clear()
+
+        def fake_zhipu(method, url, payload=None, key=None, timeout=60):
+            calls.append((method, url, payload))
+            if method == "POST":
+                return {"id": "t1"}
+            return {"data": {"task_status": "SUCCEED",
+                             "video_result": [{"url": "https://example.com/z.mp4"}]}}
+
+        bot._http_json = fake_zhipu
+        assert bot.generate_real_video("кот бежит", "/tmp/x.mp4")
+        assert calls[0][2]["model"] == "cogvideox-flash"
+    finally:
+        bot._http_json, bot._download_url, bot.time.sleep = orig_http, orig_dl, orig_sleep
+        os.environ.pop("AGNES_API_KEY", None)
+        os.environ.pop("ZHIPU_API_KEY", None)
+        if old_agnes:
+            os.environ["AGNES_API_KEY"] = old_agnes
+        if old_zhipu:
+            os.environ["ZHIPU_API_KEY"] = old_zhipu
     args = bot.animate_args("ffmpeg", "in.jpg", "voice.mp3", "out.mp4", 4.0)
     joined = " ".join(args)
     assert "zoompan=" in joined and "fade=t=out" in joined and "1:a" in args
