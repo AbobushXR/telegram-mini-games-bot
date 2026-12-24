@@ -77,7 +77,31 @@ pending_effects = {}      # (chat_id, user_id) -> (effect cmd, ts): waiting for 
 business_conns = {}       # user_id -> business connection id (chat automation)
 business_cache = {}       # (chat_id, message_id) -> (sender name, text, ts, sender id): for restore
 recent_media = {}         # chat_id -> (media dict, ts): last video seen, for /shakal without reply
-pending_shakal = {}       # chat_id -> {"media", "level", "ts"}: interactive /shakal flow
+pending_shakal = {}       # chat_id -> {"media", "level", "ts", "started"}: interactive /shakal flow
+SHK_PATH = os.environ.get("SHK_PATH", os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "shakal_state.json"))
+
+
+def save_shakal_state():
+    try:
+        data = {"pending": {str(k): v for k, v in pending_shakal.items()},
+                "recent": {str(k): [v[0], v[1]] for k, v in recent_media.items()}}
+        with open(SHK_PATH, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+    except Exception as e:
+        print("[shakal-state]", e)
+
+
+def load_shakal_state():
+    try:
+        with open(SHK_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        for k, v in (data.get("pending") or {}).items():
+            pending_shakal[int(k)] = v
+        for k, v in (data.get("recent") or {}).items():
+            recent_media[int(k)] = (v[0], v[1])
+    except Exception:
+        pass
 restore_mode = {}         # chat_id -> True: bring back deleted messages
 lock = threading.Lock()   # guards sessions + edits
 START_TS = time.time()
@@ -1792,7 +1816,16 @@ def remember_media(chat_id, msg):
     media = message_media(msg)
     if media and chat_id:
         recent_media[chat_id] = (dict(media), time.time())
+        save_shakal_state()
     return media
+
+
+def launch_shakal(chat_id, media, level, business=None):
+    pending_shakal[chat_id] = {"media": media, "level": level,
+                               "ts": time.time(), "started": level}
+    save_shakal_state()
+    threading.Thread(target=process_shakal, args=(chat_id, media, level, business),
+                     daemon=True).start()
 
 
 def shakal_media(msg, chat_id):
@@ -1827,11 +1860,10 @@ def start_shakal_command(chat_id, msg, arg, business=None):
     level = clamp_count(arg, default=3, lo=1, hi=5) if (arg or "").isdigit() else None
     media = shakal_media(msg, chat_id)
     if media and level is not None:
-        pending_shakal.pop(chat_id, None)
-        threading.Thread(target=process_shakal, args=(chat_id, media, level, business),
-                         daemon=True).start()
+        launch_shakal(chat_id, media, level, business)
         return
-    pending_shakal[chat_id] = {"media": media, "level": level, "ts": time.time()}
+    pending_shakal[chat_id] = {"media": media, "level": level, "ts": time.time(), "started": None}
+    save_shakal_state()
     if media:
         send_message(chat_id, "🦧 Видео нашёл. Выбери уровень шакала:", shakal_keyboard(),
                      business=business)
@@ -1848,11 +1880,10 @@ def take_shakal_video(chat_id, msg, business=None):
         return False
     item["media"] = media
     item["ts"] = time.time()
+    item["started"] = None
+    save_shakal_state()
     if item.get("level") is not None:
-        level = item["level"]
-        pending_shakal.pop(chat_id, None)
-        threading.Thread(target=process_shakal, args=(chat_id, media, level, business),
-                         daemon=True).start()
+        launch_shakal(chat_id, media, item["level"], business)
     else:
         send_message(chat_id, "🦧 Видео получил. Выбери уровень шакала:", shakal_keyboard(),
                      business=business)
@@ -2625,6 +2656,7 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
     if cmd == "cancel":
         had = pending_effects.pop((chat_id, uid), None) or pending_shakal.pop(chat_id, None)
         if had:
+            save_shakal_state()
             send_message(chat_id, "Ок, отменил.")
         return True
     if cmd == "clear":
@@ -3139,15 +3171,22 @@ def handle_callback(cq):
     if data.startswith("shakal_lvl:"):
         level = clamp_count(data.split(":", 1)[1], default=3, lo=1, hi=5)
         item = pending_shakal_fresh(chat_id)
-        if not item or not item.get("media"):
-            answer_callback(cb_id, "Сначала пришли видео", alert=True)
+        if item and item.get("started"):
+            answer_callback(cb_id, "🦧 Уже обрабатываю это видео…")
             return
-        media = item["media"]
-        pending_shakal.pop(chat_id, None)
+        media = (item or {}).get("media")
+        if not media:  # state lost (restart): fall back to the last video in this chat
+            recent = recent_media.get(chat_id)
+            if recent and time.time() - recent[1] < 900:
+                media = recent[0]
+        if not media:
+            pending_shakal[chat_id] = {"media": None, "level": level,
+                                       "ts": time.time(), "started": None}
+            save_shakal_state()
+            answer_callback(cb_id, "Видео не нашёл. Пришли его ещё раз следующим сообщением.", alert=True)
+            return
         answer_callback(cb_id, "🦧 Шакал x%d" % level)
-        threading.Thread(target=process_shakal,
-                         args=(chat_id, media, level, cq.get("business_connection_id")),
-                         daemon=True).start()
+        launch_shakal(chat_id, media, level, cq.get("business_connection_id"))
         return
     if data == "effectsmenu":
         answer_callback(cb_id)
@@ -3965,6 +4004,7 @@ def main():
     load_stats()
     load_muted()
     load_dev_ids()
+    load_shakal_state()
     start_health_server()
     start_self_ping()
     global BOT_USERNAME, BOT_ID

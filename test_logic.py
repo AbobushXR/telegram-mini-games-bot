@@ -507,10 +507,27 @@ def test_shakal():
         bot.handle_callback({"id": "cb", "data": "shakal_lvl:5", "from": {"id": 1, "first_name": "Ann"},
                              "message": {"message_id": 3, "chat": {"id": 5, "type": "private"}}})
         time.sleep(0.3)
+        # pressing a level button twice must not process the same video twice
+        bot.handle_callback({"id": "cb2", "data": "shakal_lvl:5", "from": {"id": 1, "first_name": "Ann"},
+                             "message": {"message_id": 3, "chat": {"id": 5, "type": "private"}}})
+        time.sleep(0.3)
     finally:
         bot.send_message, bot.process_shakal = orig_send, orig_proc
     assert processed and processed[0][0][1]["file_id"] == "vid1" and processed[0][0][2] == 5
+    assert len(processed) == 1
+    # pending state survives a restart via shakal_state.json
+    import tempfile as _tf
+    orig_path = bot.SHK_PATH
+    bot.SHK_PATH = _tf.mktemp(suffix="shakal_state.json")
+    bot.save_shakal_state()
     bot.pending_shakal.clear()
+    bot.recent_media.clear()
+    bot.load_shakal_state()
+    assert bot.pending_shakal[5]["media"]["file_id"] == "vid1"
+    bot.pending_shakal.clear()
+    bot.recent_media.clear()
+    bot.save_shakal_state()
+    bot.SHK_PATH = orig_path
     # real ffmpeg run on a tiny generated video (skipped if ffmpeg is absent)
     exe = bot.ffmpeg_exe()
     if exe:
