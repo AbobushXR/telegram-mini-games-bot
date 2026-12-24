@@ -792,7 +792,8 @@ def test_slideshow():
     assert bot.media_is_video({"duration": 3}) and not bot.media_is_video({"file_id": "p"})
     args2 = bot.slideshow_args("ffmpeg", ["a.jpg", "b.mp4"], "voice.mp3", "out.mp4", 2.5,
                                kinds=[False, True])
-    assert args2.count("-loop") == 1 and "tpad=stop_mode=clone" in " ".join(args2)
+    assert args2.count("-loop") == 0 and "tpad=stop_mode=clone" in " ".join(args2)
+    assert "zoompan=" in " ".join(args2)  # photo scenes move (Ken Burns)
     assert bot.parse_ffmpeg_duration("Duration: 00:01:23.45") == 83.45
     # interactive: /slideshow -> photo -> narration text -> process
     bot.pending_slideshow.clear()

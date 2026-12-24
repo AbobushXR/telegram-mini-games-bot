@@ -32,6 +32,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import zlib
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -2801,16 +2802,23 @@ def slideshow_args(exe, images, audio_path, outp, per_dur, kinds=None):
         if is_video:
             args += ["-t", "%.2f" % per_dur, "-i", p]
         else:
-            args += ["-loop", "1", "-t", "%.2f" % per_dur, "-i", p]
+            args += ["-i", p]  # still image: zoompan below expands it into moving frames
     if audio_path:
         args += ["-i", audio_path]
+    frames = max(1, int(per_dur * 30))
     filters = []
     for i, is_video in enumerate(kinds):
         label = "[outv]" if len(images) == 1 else "[v%d]" % i
-        pad = "tpad=stop_mode=clone:stop_duration=%.2f," % per_dur if is_video else ""
-        filters.append("[%d:v]%sscale=720:720:force_original_aspect_ratio=decrease,"
-                       "pad=720:720:(ow-iw)/2:(oh-ih)/2,fps=30,%ssetpts=PTS-STARTPTS%s"
-                       % (i, pad, "", label))
+        if is_video:
+            filters.append("[%d:v]tpad=stop_mode=clone:stop_duration=%.2f,"
+                           "scale=720:720:force_original_aspect_ratio=decrease,"
+                           "pad=720:720:(ow-iw)/2:(oh-ih)/2,fps=30,setpts=PTS-STARTPTS%s"
+                           % (i, per_dur, label))
+        else:  # slow Ken Burns zoom so frames inside the scene actually change
+            filters.append("[%d:v]scale=1280:1280:force_original_aspect_ratio=increase,"
+                           "crop=1280:1280,"
+                           "zoompan=z='min(zoom+0.002,1.45)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+                           ":d=%d:s=720x720:fps=30,setpts=PTS-STARTPTS%s" % (i, frames, label))
     if len(images) > 1:
         concat_in = "".join("[v%d]" % i for i in range(len(images)))
         filters.append("%sconcat=n=%d:v=1:a=0[outv]" % (concat_in, len(images)))
@@ -2897,8 +2905,9 @@ def download_ai_image(prompt, path):
     for attempt in range(2):
         try:
             q = urllib.parse.quote(prompt, safe="")
+            seed = zlib.crc32(prompt.encode()) % 1000000  # different seed per scene: no repeated frames
             url = ("https://image.pollinations.ai/prompt/%s"
-                   "?width=768&height=768&nologo=true&model=flux" % q)
+                   "?width=768&height=768&nologo=true&model=flux&seed=%d" % (q, seed))
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
             with urllib.request.urlopen(req, timeout=120) as r:
                 data = r.read()
