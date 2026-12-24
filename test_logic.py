@@ -784,6 +784,36 @@ def test_photo_media():
     assert edits and "Не вижу фото" in edits[0]
 
 
+def test_slideshow():
+    args = bot.slideshow_args("ffmpeg", ["a.jpg", "b.jpg"], "voice.mp3", "out.mp4", 2.5)
+    joined = " ".join(args)
+    assert "concat=n=2" in joined and "-map" in joined and "2:a" in args
+    assert bot.parse_ffmpeg_duration("Duration: 00:01:23.45") == 83.45
+    # interactive: /slideshow -> photo -> narration text -> process
+    bot.pending_slideshow.clear()
+    bot.recent_photo.clear()
+    bot.recent_media.clear()
+    processed = []
+    orig_send, orig_proc = bot.send_message, bot.process_slideshow
+    bot.send_message = lambda chat_id, text, kb=None, business=None: True
+    bot.process_slideshow = lambda *a, **k: processed.append((a, k)) or True
+    try:
+        bot.handle_message({"message_id": 1, "chat": {"id": 5, "type": "private"},
+                            "from": {"id": 1, "first_name": "Ann"}, "text": "/slideshow"})
+        assert 5 in bot.pending_slideshow and not bot.pending_slideshow[5]["photos"]
+        bot.handle_message({"message_id": 2, "chat": {"id": 5, "type": "private"},
+                            "from": {"id": 1, "first_name": "Ann"},
+                            "photo": [{"file_id": "ph1"}]})
+        assert bot.pending_slideshow[5]["photos"][0]["file_id"] == "ph1"
+        bot.handle_message({"message_id": 3, "chat": {"id": 5, "type": "private"},
+                            "from": {"id": 1, "first_name": "Ann"}, "text": "Мой рассказ"})
+        time.sleep(0.3)
+    finally:
+        bot.send_message, bot.process_slideshow = orig_send, orig_proc
+    assert processed and processed[0][0][2] == "Мой рассказ"
+    bot.pending_slideshow.clear()
+
+
 def test_secretary_instruction():
     bot.BOT_USERNAME = "MySuperGame2026_bot"
     t = bot.secretary_text()
@@ -957,6 +987,7 @@ if __name__ == "__main__":
     test_clear_chat(); print("clear chat OK")
     test_connect_group(); print("connect to group OK")
     test_secretary_instruction(); print("secretary instruction OK")
+    test_slideshow(); print("slideshow OK")
     test_photo_media(); print("photo media OK")
     test_audio_shakal(); print("audio shakal OK")
     test_button_mode(); print("button mode OK")
