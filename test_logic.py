@@ -627,6 +627,27 @@ def test_tts():
     finally:
         bot.process_voice = orig
     assert calls and calls[0][1] == "привет" and calls[0][2] == "ru-RU-DmitryNeural"
+    # more voices: distinct presets incl. pitch/tempo variants and Ukrainian ones
+    params = [bot.tts_params(c) for c in
+              ("voice", "voice_m", "voice2", "voice3", "voice4", "voice5", "voice6", "voice7", "voice8", "voice9")]
+    assert len(set(params)) == len(params)
+    assert bot.tts_params("voice7")[2] == "-10Hz"
+    assert "/voice7" in bot.voices_text()
+    # own-voice filters all run through ffmpeg
+    exe = bot.ffmpeg_exe()
+    if exe:
+        import subprocess as _sp
+        import tempfile as _tf2
+        with _tf2.TemporaryDirectory() as d:
+            src = d + "/in.mp3"
+            _sp.run([exe, "-y", "-f", "lavfi", "-i", "sine=frequency=220:duration=1",
+                     "-c:a", "libmp3lame", src], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL, check=True)
+            for preset in ("deep", "chipmunk", "robot", "echo", "normal"):
+                out = d + "/" + preset + ".mp3"
+                proc = _sp.run([exe, "-y", "-i", src, "-vn", "-filter:a", bot.myvoice_filter(preset),
+                                "-c:a", "libmp3lame", out],
+                               stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+                assert proc.returncode == 0, preset
 
 
 def test_big_additions():

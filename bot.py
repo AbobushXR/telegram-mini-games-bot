@@ -1807,7 +1807,7 @@ def effects_keyboard():
         [btn("🚀 Ракета", "fx:rocket"), btn("⏳ Спиннер", "fx:spinner")],
         [btn("✨ Анимация", "fxp:anim"), btn("🖨 Печать", "fxp:type"), btn("💥 Взлом", "fxp:hack")],
         [btn("🌈 Радуга", "fxp:rainbow"), btn("🎰 Рулетка", "fxp:roulette"), btn("💣 Бум", "fxp:selfdestruct")],
-        [btn("🔊 Озвучить текст", "fxp:voice")],
+        [btn("🔊 Озвучить текст", "fxp:voice"), btn("🎤 Своим голосом", "myvoicemenu")],
         [btn("🦧 Шакал видео", "shakalmenu"), btn("🔉 Шакал аудио", "audiomenu")],
         [btn("◀️ В меню", "menu")],
     ])
@@ -1912,7 +1912,8 @@ TOOLS_TEXT = (
     "<code>/slow 10</code> / <code>/slow off</code> — медленный режим группы\n\n"
     "<b>✨ Эффекты:</b>\n"
     "<code>/anim текст</code> — анимированный текст\n"
-    "<code>/voice текст</code> — озвучить текст (голос бота)\n"
+    "<code>/voice текст</code> — озвучить текст (голоса: /voices)\n"
+    "<code>/myvoice deep</code> — обработать своё голосовое (deep/chipmunk/robot/echo)\n"
     "<code>/shakal</code> — «шакал» для видео: пришли видео и выбери уровень кнопкой\n"
     "<code>/hack текст</code> — «взлом»: символы превращаются в текст\n"
     "<code>/magic текст</code> — магия из сердца\n"
@@ -2503,22 +2504,60 @@ def send_audio_file(chat_id, path, title="", business=None):
                            mime="audio/mpeg", filename="voice.mp3", title=title or None)
 
 
-VOICE_COMMANDS = ("voice", "tts", "ozvuchka", "voice_m", "voice_f", "voicem", "voicef")
+VOICE_COMMANDS = ("voice", "tts", "ozvuchka", "voice_m", "voice_f", "voicem", "voicef",
+                  "voice2", "voice3", "voice4", "voice5", "voice6", "voice7", "voice8", "voice9")
+
+# cmd -> (edge voice, rate, pitch, label). Edge has only two native Russian
+# voices, so the rest are timbre/tempo variants of them (+ Ukrainian ones).
+VOICE_PRESETS = {
+    "voice": ("ru-RU-SvetlanaNeural", "+0%", "+0Hz", "Светлана"),
+    "voice_f": ("ru-RU-SvetlanaNeural", "+0%", "+0Hz", "Светлана"),
+    "voice_m": ("ru-RU-DmitryNeural", "+0%", "+0Hz", "Дмитрий"),
+    "voice2": ("ru-RU-SvetlanaNeural", "+10%", "+20Hz", "Светлана выше/быстрее"),
+    "voice3": ("ru-RU-DmitryNeural", "-10%", "-5Hz", "Дмитрий глубокий"),
+    "voice4": ("ru-RU-SvetlanaNeural", "-15%", "-5Hz", "Светлана спокойно"),
+    "voice5": ("ru-RU-DmitryNeural", "+15%", "+10Hz", "Дмитрий бодрый"),
+    "voice6": ("ru-RU-SvetlanaNeural", "+25%", "+25Hz", "Светлана писклявая"),
+    "voice7": ("ru-RU-DmitryNeural", "-10%", "-10Hz", "Дмитрий эпичный"),
+    "voice8": ("uk-UA-PolinaNeural", "+0%", "+0Hz", "Полина (укр.)"),
+    "voice9": ("uk-UA-OstapNeural", "+0%", "+0Hz", "Остап (укр.)"),
+}
+VOICE_PRESETS["tts"] = VOICE_PRESETS["voice"]
+VOICE_PRESETS["ozvuchka"] = VOICE_PRESETS["voice"]
+VOICE_PRESETS["voicem"] = VOICE_PRESETS["voice_m"]
+VOICE_PRESETS["voicef"] = VOICE_PRESETS["voice_f"]
+
+
+def tts_params(cmd):
+    return VOICE_PRESETS.get(cmd, VOICE_PRESETS["voice"])[:3]
 
 
 def tts_voice_for(cmd):
-    return "ru-RU-DmitryNeural" if cmd in ("voice_m", "voicem") else "ru-RU-SvetlanaNeural"
+    return tts_params(cmd)[0]
 
 
-async def _edge_save(text, voice, path):
+def voices_text():
+    lines = ["🔊 <b>Голоса озвучки:</b>"]
+    seen = set()
+    for cmd in ("voice", "voice_m", "voice2", "voice3", "voice4", "voice5",
+                "voice6", "voice7", "voice8", "voice9"):
+        v, rate, pitch, label = VOICE_PRESETS[cmd]
+        lines.append("• <code>/%s</code> %s (%s, %s, %s)" % (cmd, label, v, rate, pitch))
+        seen.add(cmd)
+    lines.append("\n🎤 Своим голосом: ответь <code>/myvoice</code> на голосовое "
+                 "(пресеты: deep, chipmunk, robot, echo).")
+    return "\n".join(lines)
+
+
+async def _edge_save(text, voice, path, rate="+0%", pitch="+0Hz"):
     import edge_tts
-    await edge_tts.Communicate(text, voice).save(path)
+    await edge_tts.Communicate(text, voice, rate=rate, pitch=pitch).save(path)
 
 
-def make_tts_audio(text, path, voice):
-    """Edge TTS (neural Russian voices), gTTS as fallback."""
+def make_tts_audio(text, path, voice, rate="+0%", pitch="+0Hz"):
+    """Edge TTS (neural voices), gTTS as fallback."""
     try:
-        asyncio.run(_edge_save(text, voice, path))
+        asyncio.run(_edge_save(text, voice, path, rate, pitch))
         if os.path.exists(path) and os.path.getsize(path) > 0:
             return True
     except Exception as e:
@@ -2532,12 +2571,13 @@ def make_tts_audio(text, path, voice):
         return False
 
 
-def process_voice(chat_id, text, voice="ru-RU-SvetlanaNeural", business=None):
+def process_voice(chat_id, text, voice="ru-RU-SvetlanaNeural", business=None,
+                  rate="+0%", pitch="+0Hz"):
     status = send_message(chat_id, "🔊 Озвучиваю текст…", business=business)
     tmp = tempfile.mkdtemp(prefix="tts_")
     path = os.path.join(tmp, "voice.mp3")
     try:
-        if not make_tts_audio(text, path, voice):
+        if not make_tts_audio(text, path, voice, rate, pitch):
             if status and status.get("message_id"):
                 edit_message(chat_id, status["message_id"],
                              "🔊 Не смог озвучить текст.", business=business)
@@ -2640,6 +2680,82 @@ def process_ai_image(chat_id, prompt, business=None):
             edit_message(chat_id, mid, "🎨 Не смог сгенерировать картинку.", business=business)
         else:
             send_message(chat_id, "🎨 Не смог сгенерировать картинку.", business=business)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+MYVOICE_PRESETS = {
+    "deep": "aresample=44100,asetrate=44100*0.75,aresample=44100,atempo=1.33",
+    "chipmunk": "aresample=44100,asetrate=44100*1.5,aresample=44100,atempo=0.67",
+    "robot": "vibrato=f=25:d=0.6,chorus=0.5:0.9:55:0.4:0.25:2,lowpass=f=3000",
+    "echo": "aecho=0.8:0.88:60:0.4",
+    "normal": "aresample=44100",
+}
+MYVOICE_ALIASES = {"глубокий": "deep", "бас": "deep", "бурундук": "chipmunk",
+                   "писклявый": "chipmunk", "робот": "robot", "эхо": "echo",
+                   "обычный": "normal", "clean": "normal"}
+
+
+def myvoice_filter(preset):
+    key = (preset or "").strip().lower()
+    key = MYVOICE_ALIASES.get(key, key)
+    if key not in MYVOICE_PRESETS:
+        key = "chipmunk"
+    return MYVOICE_PRESETS[key]
+
+
+def process_myvoice(chat_id, msg, arg, business=None):
+    """Transform a recorded voice/audio (your own voice, as-is) with effects."""
+    exe = ffmpeg_exe()
+    if not exe:
+        send_message(chat_id, "🎤 ffmpeg не найден на сервере.", business=business)
+        return
+    media = find_audio(msg, chat_id)
+    if not media:
+        send_message(chat_id, "🎤 Ответь на голосовое или аудио: <code>/myvoice chipmunk</code> "
+                              "(пресеты: deep, chipmunk, robot, echo).", business=business)
+        return
+    if (media.get("file_size") or 0) > 20_000_000:
+        send_message(chat_id, "🎤 Файл больше 20 МБ — бот такое не скачает.", business=business)
+        return
+    status = send_message(chat_id, "🎤 Обрабатываю ваш голос…", business=business)
+    status_mid = status.get("message_id") if status else None
+
+    def fail(text):
+        if status_mid:
+            edit_message(chat_id, status_mid, text, business=business)
+        else:
+            send_message(chat_id, text, business=business)
+
+    preset = (arg or "").strip().lower()
+    preset = MYVOICE_ALIASES.get(preset, preset if preset in MYVOICE_PRESETS else "chipmunk")
+    tmp = tempfile.mkdtemp(prefix="myvoice_")
+    try:
+        inp = download_telegram_media(media, tmp, "in.audio")
+        if not inp:
+            fail("🎤 Не смог скачать аудио.")
+            return
+        outp = os.path.join(tmp, "myvoice.mp3")
+        proc = subprocess.run(
+            [exe, "-y", "-i", inp, "-vn", "-filter:a", myvoice_filter(preset),
+             "-c:a", "libmp3lame", "-b:a", "96k", outp],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+        if proc.returncode != 0 or not os.path.exists(outp):
+            print("[myvoice] ffmpeg:", proc.stderr.decode(errors="ignore")[-500:])
+            fail("🎤 Не вышло обработать голос.")
+            return
+        if send_audio_file(chat_id, outp, title="Мой голос (%s)" % preset, business=business):
+            if status_mid:
+                if business:
+                    api_call("deleteBusinessMessages",
+                             {"business_connection_id": business, "message_ids": [status_mid]})
+                else:
+                    delete_message(chat_id, status_mid)
+        else:
+            fail("🎤 Не смог отправить аудио.")
+    except Exception as e:
+        print("[myvoice]", e)
+        fail("🎤 Ошибка обработки голоса.")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -3168,7 +3284,7 @@ TEXT_EFFECTS = ("hack", "magic", "loading", "wave", "spoiler", "magnet",
                 "backrooms", "pacmanfx")
 # commands whose own message is removed afterwards, leaving only the animation
 EFFECT_COMMANDS = (set(TEXT_EFFECTS) | set(ANIMATIONS)
-                   | {"anim", "type", "typing", "rainbow", "shakal"} | set(VOICE_COMMANDS))
+                   | {"anim", "type", "typing", "rainbow", "shakal", "myvoice"} | set(VOICE_COMMANDS))
 
 
 def text_effect(cmd, content):
@@ -3227,7 +3343,8 @@ def take_pending_effect(chat_id, uid):
 def run_effect(chat_id, cmd, content, business=None):
     """Run any text effect by name (used by commands, buttons and pending text)."""
     if cmd in VOICE_COMMANDS:
-        threading.Thread(target=process_voice, args=(chat_id, content, tts_voice_for(cmd), business),
+        _v, _r, _p = tts_params(cmd)
+        threading.Thread(target=process_voice, args=(chat_id, content, _v, business), kwargs={"rate": _r, "pitch": _p},
                          daemon=True).start()
         return
     if cmd in ("ai", "neuro", "askai"):
@@ -3732,13 +3849,19 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
                                   "(мужской голос: <code>/voice_m текст</code>)")
         else:
             threading.Thread(target=process_voice,
-                             args=(chat_id, content[:800], tts_voice_for(cmd)), daemon=True).start()
+                             args=(chat_id, content[:800], tts_params(cmd)[0]), kwargs={"rate": tts_params(cmd)[1], "pitch": tts_params(cmd)[2]}, daemon=True).start()
         return True
     if cmd == "shakal":
         start_shakal_command(chat_id, msg, arg)
         return True
     if cmd == "shakaaudio":
         start_audio_command(chat_id, msg, arg)
+        return True
+    if cmd == "myvoice":
+        threading.Thread(target=process_myvoice, args=(chat_id, msg, arg), daemon=True).start()
+        return True
+    if cmd in ("voices", "golos"):
+        send_message(chat_id, voices_text())
         return True
     if cmd in MEDIA_CMDS:
         threading.Thread(target=process_media_transform, args=(chat_id, msg, cmd, arg),
@@ -4403,6 +4526,12 @@ def handle_callback(cq):
             return
         answer_callback(cb_id, "🔊 Шакал аудио x%d" % level)
         launch_audio(chat_id, media, level, cq.get("business_connection_id"))
+        return
+    if data == "myvoicemenu":
+        answer_callback(cb_id)
+        send_message(chat_id, "🎤 Ответь на своё голосовое или аудио командой "
+                              "<code>/myvoice deep</code> (deep, chipmunk, robot, echo).",
+                     business=cq.get("business_connection_id"))
         return
     if data == "effectsmenu":
         answer_callback(cb_id)
@@ -5122,7 +5251,7 @@ def handle_business_message(msg):
             send_message(chat_id, "Напиши так: <code>/voice Привет мир</code>", business=conn)
         else:
             threading.Thread(target=process_voice,
-                             args=(chat_id, content[:800], tts_voice_for(cmd), conn),
+                             args=(chat_id, content[:800], tts_params(cmd)[0], conn), kwargs={"rate": tts_params(cmd)[1], "pitch": tts_params(cmd)[2]},
                              daemon=True).start()
         return
     if cmd in ("ai", "neuro", "askai", "aiimage", "aipic"):
@@ -5141,6 +5270,13 @@ def handle_business_message(msg):
             api_call("deleteBusinessMessages",
                      {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
         threading.Thread(target=process_media_transform, args=(chat_id, msg, cmd, arg, conn),
+                         daemon=True).start()
+        return
+    if cmd == "myvoice":  # transform your own recorded voice, in automation chats too
+        if not message_audio(msg):
+            api_call("deleteBusinessMessages",
+                     {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
+        threading.Thread(target=process_myvoice, args=(chat_id, msg, arg, conn),
                          daemon=True).start()
         return
     if cmd == "shakaaudio":  # audio downgrade in automation chats too
