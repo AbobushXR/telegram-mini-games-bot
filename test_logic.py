@@ -662,6 +662,14 @@ def test_big_additions():
     s2 = bot.make_session(2, "mines", 1, "Ann")
     bot.prepare_game(s2)
     assert len(s2["ms_mines"]) == 5 and "Сапёр" in bot.render_mines(s2)
+    # opened cell shows an emoji digit, not a plain number
+    s2["ms_opened"] = {(0, 0)}
+    face = bot.ms_cell_face(s2, 0, 0) if (0, 0) not in s2["ms_mines"] else None
+    if face is not None:
+        assert face in bot.DIGIT_EMOJI or face == "⬜"
+    kb_rows = bot.mines_keyboard(s2)["inline_keyboard"]
+    assert any("⬛" in b["text"] or b["text"] in bot.DIGIT_EMOJI or b["text"] in "💥💣⬜"
+               for r in kb_rows for b in r)
     # XP + achievements + top
     bot.xp_map[42] = 90
     bot.user_names[42] = "Tester"
@@ -901,7 +909,21 @@ def test_ai_video_and_animate():
         assert bot.generate_real_video("кот бежит", "/tmp/x.mp4")
         assert calls[0][1].endswith("/models/minimax/video-01/predictions")
         assert calls[0][2]["input"]["prompt"] == "кот бежит"
+        # a character photo becomes the first frame (image-to-video)
+        import tempfile as _tf3
+        photo = _tf3.mktemp(suffix=".jpg")
+        open(photo, "wb").write(b"\xff\xd8\xff\xe0fakejpeg")
+        calls.clear()
+        assert bot.generate_real_video("Гарри Поттер летит на метле", "/tmp/x.mp4", image_path=photo)
+        assert calls[0][2]["input"]["first_frame_image"].startswith("data:image/jpeg;base64,")
         os.environ.pop("REPLICATE_API_TOKEN", None)
+        # Zhipu image-to-video uses image_url with base64
+        os.environ["ZHIPU_API_KEY"] = "test-key"
+        bot._http_json = fake_zhipu
+        calls.clear()
+        assert bot.generate_real_video("Гарри Поттер летит на метле", "/tmp/x.mp4", image_path=photo)
+        assert "image_url" in calls[0][2] and calls[0][2]["model"] == "cogvideox-flash"
+        os.environ.pop("ZHIPU_API_KEY", None)
     finally:
         bot._http_json, bot._download_url, bot.time.sleep = orig_http, orig_dl, orig_sleep
         os.environ.pop("AGNES_API_KEY", None)

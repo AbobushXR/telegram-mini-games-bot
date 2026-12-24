@@ -1086,39 +1086,39 @@ def ms_number(sess, x, y):
                if (x + dx, y + dy) in (sess.get("ms_mines") or set()))
 
 
+DIGIT_EMOJI = "0️⃣1️⃣2️⃣3️⃣4️⃣5️⃣6️⃣7️⃣8️⃣9️⃣"
+
+
+def ms_cell_face(sess, x, y):
+    """What a minesweeper cell looks like: emoji digits instead of plain numbers."""
+    opened = sess.get("ms_opened") or set()
+    mines = sess.get("ms_mines") or set()
+    if (x, y) in opened:
+        if (x, y) in mines:
+            return "💥"
+        n = ms_number(sess, x, y)
+        return DIGIT_EMOJI[n] if n else "⬜"
+    if sess["stage"] == "finished" and (x, y) in mines:
+        return "💣"
+    return "⬛"
+
+
 def render_mines(sess):
     opened = sess.get("ms_opened") or set()
-    finished = sess["stage"] == "finished"
     rows = []
     for y in range(MS_H):
-        row = []
-        for x in range(MS_W):
-            if (x, y) in opened:
-                row.append("💥" if (x, y) in (sess.get("ms_mines") or set()) else str(ms_number(sess, x, y)))
-            elif finished and (x, y) in (sess.get("ms_mines") or set()):
-                row.append("💣")
-            else:
-                row.append("⬛")
-        rows.append("".join(row))
+        rows.append("".join(ms_cell_face(sess, x, y) for x in range(MS_W)))
     left = MS_W * MS_H - MS_MINES - len(opened - (sess.get("ms_mines") or set()))
     return ("<b>💣 Сапёр</b>  осталось клеток: %d\n<pre>%s</pre>\n"
             "Жми клетки кнопками ниже." % (max(left, 0), html.escape("\n".join(rows))))
 
 
 def mines_keyboard(sess):
-    opened = sess.get("ms_opened") or set()
-    finished = sess["stage"] == "finished"
     rows = []
     for y in range(MS_H):
         row = []
         for x in range(MS_W):
-            if (x, y) in opened:
-                t = "💥" if (x, y) in (sess.get("ms_mines") or set()) else str(ms_number(sess, x, y))
-            elif finished and (x, y) in (sess.get("ms_mines") or set()):
-                t = "💣"
-            else:
-                t = "⬛"
-            row.append(btn(t, "ms:%d" % (y * MS_W + x)))
+            row.append(btn(ms_cell_face(sess, x, y), "ms:%d" % (y * MS_W + x)))
         rows.append(row)
     rows.append([btn("❌ Отмена", "cancel")])
     return kb(rows)
@@ -3049,14 +3049,15 @@ def _agnes_video(prompt, out_path, status_cb=None):
     return False
 
 
-def _zhipu_video(prompt, out_path, status_cb=None):
+def _zhipu_video(prompt, out_path, status_cb=None, image_b64=None):
     key = os.environ.get("ZHIPU_API_KEY", "").strip()
     if not key:
         return False
     base = os.environ.get("ZHIPU_BASE_URL", "https://open.bigmodel.cn/api/paas/v4").rstrip("/")
-    created = _http_json("POST", base + "/videos/generations",
-                         {"model": "cogvideox-flash", "prompt": prompt[:500],
-                          "size": "1280x720"}, key=key)
+    payload = {"model": "cogvideox-flash", "prompt": prompt[:500], "size": "1280x720"}
+    if image_b64:  # image-to-video: the user's character photo becomes the first frame
+        payload["image_url"] = image_b64
+    created = _http_json("POST", base + "/videos/generations", payload, key=key)
     task_id = created.get("id") or (created.get("data") or {}).get("id")
     if not task_id:
         print("[zhipu] no task id:", str(created)[:300])
@@ -3079,14 +3080,16 @@ def _zhipu_video(prompt, out_path, status_cb=None):
     return False
 
 
-def _replicate_video(prompt, out_path, status_cb=None):
+def _replicate_video(prompt, out_path, status_cb=None, image_data_uri=None):
     """MiniMax/Hailuo video-01 via Replicate (free test runs for new accounts)."""
     token = os.environ.get("REPLICATE_API_TOKEN", "").strip()
     if not token:
         return False
+    payload = {"input": {"prompt": prompt[:2000]}}
+    if image_data_uri:  # image-to-video: photo as the first frame
+        payload["input"]["first_frame_image"] = image_data_uri
     created = _http_json("POST", "https://api.replicate.com/v1/models/minimax/video-01/predictions",
-                         {"input": {"prompt": prompt[:2000]}}, key=token,
-                         extra_headers={"Prefer": "wait=20"})
+                         payload, key=token, extra_headers={"Prefer": "wait=20"})
     pred_id = created.get("id")
     if not pred_id:
         print("[replicate] no prediction id:", str(created)[:300])
@@ -3110,20 +3113,31 @@ def _replicate_video(prompt, out_path, status_cb=None):
     return False
 
 
-def generate_real_video(prompt, out_path, status_cb=None):
-    """Real text-to-video via a free Chinese provider key, if one is configured.
+def generate_real_video(prompt, out_path, status_cb=None, image_path=None):
+    """Real text-to-video via a free provider key, if one is configured.
 
-    Zhipu CogVideoX-Flash first, then Replicate's Hailuo, then Agnes Flash
-    (its free queue is often full)."""
+    With image_path the photo becomes the first frame (image-to-video):
+    the character from the picture appears in the video.
+    Zhipu CogVideoX-Flash first, then Replicate's Hailuo, then Agnes Flash."""
+    image_b64 = image_data_uri = None
+    if image_path and os.path.exists(image_path):
+        try:
+            raw = open(image_path, "rb").read()
+            b64 = base64.b64encode(raw).decode()
+            mime = "image/png" if image_path.lower().endswith(".png") else "image/jpeg"
+            image_b64 = b64
+            image_data_uri = "data:%s;base64,%s" % (mime, b64)
+        except Exception as e:
+            print("[image-to-video] encode failed:", e)
     if os.environ.get("ZHIPU_API_KEY", "").strip():
         try:
-            if _zhipu_video(prompt, out_path, status_cb):
+            if _zhipu_video(prompt, out_path, status_cb, image_b64=image_b64):
                 return True
         except Exception as e:
             print("[zhipu]", e)
     if os.environ.get("REPLICATE_API_TOKEN", "").strip():
         try:
-            if _replicate_video(prompt, out_path, status_cb):
+            if _replicate_video(prompt, out_path, status_cb, image_data_uri=image_data_uri):
                 return True
         except Exception as e:
             print("[replicate]", e)
@@ -3134,6 +3148,18 @@ def generate_real_video(prompt, out_path, status_cb=None):
         except Exception as e:
             print("[agnes]", e)
     return False
+
+
+def auto_video_narration(visual_prompt):
+    """A short Russian voice-over line written by the neural net for the video."""
+    try:
+        text = ai_reply("Напиши короткую озвучку на русском (1–2 предложения) для видео: "
+                        + visual_prompt + ". Только текст озвучки, без кавычек.")
+        if text:
+            return text.strip().strip('"').strip()[:300] or None
+    except Exception as e:
+        print("[auto-narration]", e)
+    return None
 
 
 def process_ai_video(chat_id, msg, prompt, business=None):
@@ -3148,11 +3174,19 @@ def process_ai_video(chat_id, msg, prompt, business=None):
     try:
         visual_prompt, narration_text = split_video_prompt(prompt)
         voice_key, narration_text = parse_voice_prefix(narration_text) if narration_text else (None, None)
+        # photo of a character (attached / replied / last in chat) -> goes into the video
+        first_media = find_media(msg, chat_id, want_photo=True)
+        photo_path = download_telegram_media(first_media, tmp, "character.jpg") if first_media else None
+        if not narration_text:  # no "| текст" given -> the neural net writes the voice-over
+            set_status("✍️ Придумываю озвучку…")
+            narration_text = auto_video_narration(visual_prompt)
         if any(os.environ.get(k, "").strip() for k in
                ("ZHIPU_API_KEY", "REPLICATE_API_TOKEN", "AGNES_API_KEY")):
-            set_status("🎬 Генерирую настоящее видео (нейросеть)…")
+            set_status("🎬 Генерирую настоящее видео (нейросеть)…"
+                       + (" Фото персонажа — первый кадр." if photo_path else ""))
             real = os.path.join(tmp, "real.mp4")
-            if generate_real_video(visual_prompt, real, status_cb=set_status):
+            if generate_real_video(visual_prompt, real, status_cb=set_status,
+                                   image_path=photo_path):
                 final = real
                 if narration_text:
                     apath = os.path.join(tmp, "voice.mp3")
@@ -3175,14 +3209,11 @@ def process_ai_video(chat_id, msg, prompt, business=None):
                     return
             set_status("🎬 Настоящая генерация не вышла, собираю слайдшоу…")
         paths, kinds = [], []
-        first = find_media(msg, chat_id, want_photo=True)
         scenes = ai_video_scenes(visual_prompt)
-        if first:
-            p = download_telegram_media(first, tmp, "scene0.bin")
-            if p:
-                paths.append(p)
-                kinds.append(False)
-                scenes = scenes[1:]  # user's photo covers the first scene
+        if photo_path:
+            paths.append(photo_path)
+            kinds.append(False)
+            scenes = scenes[1:]  # user's photo covers the first scene
         for i, scene in enumerate(scenes):
             set_status("🎨 Рисую сцену %d/%d…" % (i + 1, len(scenes) + (1 if paths else 0)))
             p = os.path.join(tmp, "scene%d.jpg" % (i + 1))
