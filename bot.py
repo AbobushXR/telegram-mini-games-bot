@@ -1805,6 +1805,7 @@ def effects_keyboard():
         [btn("✨ Анимация", "fxp:anim"), btn("🖨 Печать", "fxp:type"), btn("💥 Взлом", "fxp:hack")],
         [btn("🌈 Радуга", "fxp:rainbow"), btn("🎰 Рулетка", "fxp:roulette"), btn("💣 Бум", "fxp:selfdestruct")],
         [btn("🔊 Озвучить текст", "fxp:voice")],
+        [btn("🦧 Шакал видео", "shakalmenu"), btn("🔉 Шакал аудио", "audiomenu")],
         [btn("◀️ В меню", "menu")],
     ])
 
@@ -2185,7 +2186,151 @@ def remember_media(chat_id, msg):
     sizes = msg.get("photo") or []
     if sizes and chat_id:
         recent_photo[chat_id] = (dict(sizes[-1]), time.time())
+    aud = message_audio(msg)
+    if aud and chat_id:
+        recent_audio[chat_id] = (dict(aud), time.time())
     return media
+
+
+def _audio_from(src):
+    for key in ("voice", "audio"):
+        obj = src.get(key) or {}
+        if obj.get("file_id"):
+            return obj
+    doc = src.get("document") or {}
+    name = (doc.get("file_name") or "").lower()
+    if doc.get("file_id") and ((doc.get("mime_type") or "").startswith("audio/")
+                               or name.endswith((".mp3", ".ogg", ".opus", ".wav", ".m4a"))):
+        return doc
+    return None
+
+
+def message_audio(msg):
+    return _audio_from(msg)
+
+
+def find_audio(msg, chat_id):
+    media = _audio_from(msg.get("reply_to_message") or {}) or _audio_from(msg)
+    if media:
+        return media
+    item = recent_audio.get(chat_id)
+    return item[0] if item and time.time() - item[1] < 600 else None
+
+
+def audio_params(level):
+    level = max(1, min(int(level), 6))
+    return {1: (64, 3000, 16000), 2: (48, 2400, 11025), 3: (32, 1800, 8000),
+            4: (24, 1400, 8000), 5: (16, 1000, 8000), 6: (12, 800, 8000)}[level]
+
+
+def audio_shakal_filter(level):
+    _br, lowpass, sr = audio_params(level)
+    chain = ""
+    if level >= 5:  # pitch down for extra mush
+        chain += "asetrate=%d,aresample=%d," % (int(sr * 0.9), sr)
+    return chain + "lowpass=f=%d,aresample=%d" % (lowpass, sr)
+
+
+def audio_keyboard():
+    return kb([
+        [btn("1 😀", "audiolvl:1"), btn("2 🙂", "audiolvl:2"), btn("3 🦧", "audiolvl:3")],
+        [btn("4 😵", "audiolvl:4"), btn("5 ☠️", "audiolvl:5"), btn("6 🏚 Бункер", "audiolvl:6")],
+    ])
+
+
+def pending_audio_fresh(chat_id):
+    item = pending_audio.get(chat_id)
+    if item and time.time() - item["ts"] < 600:
+        return item
+    pending_audio.pop(chat_id, None)
+    return None
+
+
+def launch_audio(chat_id, media, level, business=None):
+    pending_audio[chat_id] = {"media": media, "level": level, "ts": time.time(), "started": level}
+    threading.Thread(target=process_audio_shakal, args=(chat_id, media, level, business),
+                     daemon=True).start()
+
+
+def start_audio_command(chat_id, msg, arg, business=None):
+    level = clamp_count(arg, default=3, lo=1, hi=6) if (arg or "").isdigit() else None
+    media = find_audio(msg, chat_id)
+    if media and level is not None:
+        launch_audio(chat_id, media, level, business)
+        return
+    pending_audio[chat_id] = {"media": media, "level": level, "ts": time.time(), "started": None}
+    if media:
+        send_message(chat_id, "🔊 Аудио нашёл. Выбери уровень шакала:", audio_keyboard(),
+                     business=business)
+    else:
+        hint = " (уровень %d выбран)" % level if level else ""
+        send_message(chat_id, "🔊 Пришли аудио или голосовое следующим сообщением%s." % hint,
+                     business=business)
+
+
+def take_pending_audio(chat_id, msg, business=None):
+    item = pending_audio_fresh(chat_id)
+    media = message_audio(msg)
+    if not item or not media:
+        return False
+    item["media"] = media
+    item["ts"] = time.time()
+    item["started"] = None
+    if item.get("level") is not None:
+        launch_audio(chat_id, media, item["level"], business)
+    else:
+        send_message(chat_id, "🔊 Аудио получил. Выбери уровень шакала:", audio_keyboard(),
+                     business=business)
+    return True
+
+
+def process_audio_shakal(chat_id, media, level, business=None):
+    exe = ffmpeg_exe()
+    if not exe:
+        send_message(chat_id, "🔊 ffmpeg не найден на сервере.", business=business)
+        return
+    if (media.get("file_size") or 0) > 20_000_000:
+        send_message(chat_id, "🔊 Файл больше 20 МБ — бот такое не скачает.", business=business)
+        return
+    status = send_message(chat_id, "🔊 Шакалю аудио…", business=business)
+    status_mid = status.get("message_id") if status else None
+
+    def fail(text):
+        if status_mid:
+            edit_message(chat_id, status_mid, text, business=business)
+        else:
+            send_message(chat_id, text, business=business)
+
+    tmp = tempfile.mkdtemp(prefix="audshak_")
+    try:
+        inp = download_telegram_media(media, tmp, "in.audio")
+        if not inp:
+            fail("🔊 Не смог скачать аудио.")
+            return
+        bitrate, _lp, _sr = audio_params(level)
+        outp = os.path.join(tmp, "shakal.mp3")
+        proc = subprocess.run(
+            [exe, "-y", "-i", inp, "-vn", "-filter:a", audio_shakal_filter(level),
+             "-ac", "1", "-c:a", "libmp3lame", "-b:a", "%dk" % bitrate, outp],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+        if proc.returncode != 0 or not os.path.exists(outp):
+            print("[audshak] ffmpeg:", proc.stderr.decode(errors="ignore")[-500:])
+            fail("🔊 Не вышло обработать это аудио.")
+            return
+        if send_audio_file(chat_id, outp, title="🦧 Шакал аудио x%d" % level, business=business):
+            if status_mid:
+                if business:
+                    api_call("deleteBusinessMessages",
+                             {"business_connection_id": business, "message_ids": [status_mid]})
+                else:
+                    delete_message(chat_id, status_mid)
+        else:
+            fail("🔊 Не смог отправить готовое аудио.")
+    except Exception as e:
+        print("[audshak]", e)
+        fail("🔊 Ошибка обработки аудио.")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def launch_shakal(chat_id, media, level, business=None):
@@ -2575,6 +2720,8 @@ def process_shakal(chat_id, media, level, business=None):
 
 
 recent_photo = {}         # chat_id -> (media dict, ts): last photo seen
+recent_audio = {}         # chat_id -> (media dict, ts): last audio/voice seen
+pending_audio = {}        # chat_id -> {"media", "level", "ts", "started"}: interactive /shakaaudio flow
 
 MEDIA_CMDS = ("gif", "speed", "rvideo", "sticker", "shakalimg", "asciiimg", "meme")
 
@@ -3564,6 +3711,9 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
     if cmd == "shakal":
         start_shakal_command(chat_id, msg, arg)
         return True
+    if cmd == "shakaaudio":
+        start_audio_command(chat_id, msg, arg)
+        return True
     if cmd in MEDIA_CMDS:
         threading.Thread(target=process_media_transform, args=(chat_id, msg, cmd, arg),
                          daemon=True).start()
@@ -3993,6 +4143,8 @@ def handle_message(msg):
         if guess_state.get((chat_id, uid)) and text.isdigit():
             send_message(chat_id, guess_try(chat_id, uid, int(text)))
             return
+        if take_pending_audio(chat_id, msg):  # audio sent after /shakaaudio
+            return
         if take_shakal_video(chat_id, msg):  # video sent after /shakal
             return
         if is_dev(uid) and dev_target:  # developer writes into the chat
@@ -4198,6 +4350,33 @@ def handle_callback(cq):
             turn_off_buttons(chat_id, uid)
         else:
             send_button_mode(chat_id, uid)
+        return
+    if data == "shakalmenu":
+        answer_callback(cb_id)
+        start_shakal_command(chat_id, msg.get("message") or {}, "")
+        return
+    if data == "audiomenu":
+        answer_callback(cb_id)
+        start_audio_command(chat_id, {}, "")
+        return
+    if data.startswith("audiolvl:"):
+        level = clamp_count(data.split(":", 1)[1], default=3, lo=1, hi=6)
+        item = pending_audio_fresh(chat_id)
+        if item and item.get("started"):
+            answer_callback(cb_id, "🔊 Уже обрабатываю это аудио…")
+            return
+        media = (item or {}).get("media")
+        if not media:
+            recent = recent_audio.get(chat_id)
+            if recent and time.time() - recent[1] < 900:
+                media = recent[0]
+        if not media:
+            pending_audio[chat_id] = {"media": None, "level": level,
+                                       "ts": time.time(), "started": None}
+            answer_callback(cb_id, "Аудио не нашёл. Пришли его ещё раз следующим сообщением.", alert=True)
+            return
+        answer_callback(cb_id, "🔊 Шакал аудио x%d" % level)
+        launch_audio(chat_id, media, level, cq.get("business_connection_id"))
         return
     if data == "effectsmenu":
         answer_callback(cb_id)
@@ -4747,6 +4926,8 @@ def handle_business_message(msg):
     if not text.startswith("/"):
         if handle_button_text(text, chat_id, uid, name, business=conn):
             return
+        if take_pending_audio(chat_id, msg, conn):  # audio sent after /shakaaudio
+            return
         if take_shakal_video(chat_id, msg, conn):  # video sent after /shakal
             return
         treply = trigger_reply(chat_id, text)
@@ -4935,6 +5116,12 @@ def handle_business_message(msg):
                      {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
         threading.Thread(target=process_media_transform, args=(chat_id, msg, cmd, arg, conn),
                          daemon=True).start()
+        return
+    if cmd == "shakaaudio":  # audio downgrade in automation chats too
+        if not message_audio(msg):
+            api_call("deleteBusinessMessages",
+                     {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
+        start_audio_command(chat_id, msg, arg, business=conn)
         return
     if cmd == "shakal":  # interactive: /shakal -> send video -> pick level buttons
         if not message_media(msg):  # a caption command would delete the source video

@@ -709,6 +709,40 @@ def test_button_mode():
         bot.DEV_ID = None
 
 
+def test_audio_shakal():
+    rates = [bot.audio_params(l)[0] for l in (1, 2, 3, 4, 5, 6)]
+    assert rates == sorted(rates, reverse=True)
+    assert "lowpass=" in bot.audio_shakal_filter(3) and "aresample=8000" in bot.audio_shakal_filter(3)
+    assert "asetrate=" in bot.audio_shakal_filter(6)
+    voice_msg = {"voice": {"file_id": "v1", "file_size": 100}}
+    assert bot.message_audio(voice_msg)["file_id"] == "v1"
+    doc_msg = {"document": {"file_id": "d1", "mime_type": "audio/mpeg", "file_name": "a.mp3"}}
+    assert bot.message_audio(doc_msg)["file_id"] == "d1"
+    # interactive: /shakaaudio -> send voice -> pick level by button
+    bot.pending_audio.clear()
+    bot.recent_audio.clear()
+    processed = []
+    orig_send, orig_proc = bot.send_message, bot.process_audio_shakal
+    bot.send_message = lambda chat_id, text, kb=None, business=None: True
+    bot.process_audio_shakal = lambda *a, **k: processed.append((a, k)) or True
+    try:
+        bot.handle_message({"message_id": 1, "chat": {"id": 5, "type": "private"},
+                            "from": {"id": 1, "first_name": "Ann"}, "text": "/shakaaudio"})
+        assert 5 in bot.pending_audio and bot.pending_audio[5]["media"] is None
+        bot.handle_message({"message_id": 2, "chat": {"id": 5, "type": "private"},
+                            "from": {"id": 1, "first_name": "Ann"},
+                            "voice": {"file_id": "voice9", "file_size": 1000}})
+        assert bot.pending_audio[5]["media"]["file_id"] == "voice9"
+        bot.handle_callback({"id": "cb", "data": "audiolvl:6", "from": {"id": 1, "first_name": "Ann"},
+                             "message": {"message_id": 3, "chat": {"id": 5, "type": "private"}}})
+        time.sleep(0.3)
+    finally:
+        bot.send_message, bot.process_audio_shakal = orig_send, orig_proc
+    assert processed and processed[0][0][1]["file_id"] == "voice9" and processed[0][0][2] == 6
+    bot.pending_audio.clear()
+    bot.recent_audio.clear()
+
+
 def test_secretary_instruction():
     bot.BOT_USERNAME = "MySuperGame2026_bot"
     t = bot.secretary_text()
@@ -882,6 +916,7 @@ if __name__ == "__main__":
     test_clear_chat(); print("clear chat OK")
     test_connect_group(); print("connect to group OK")
     test_secretary_instruction(); print("secretary instruction OK")
+    test_audio_shakal(); print("audio shakal OK")
     test_button_mode(); print("button mode OK")
     test_big_additions(); print("big additions OK")
     test_tts(); print("text-to-speech OK")
