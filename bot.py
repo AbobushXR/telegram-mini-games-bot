@@ -2920,9 +2920,11 @@ def download_ai_image(prompt, path):
     return False
 
 
-def _http_json(method, url, payload=None, key=None, timeout=60):
+def _http_json(method, url, payload=None, key=None, timeout=60, extra_headers=None):
     data = json.dumps(payload).encode() if payload is not None else None
     headers = {"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"}
+    if extra_headers:
+        headers.update(extra_headers)
     if key:
         headers["Authorization"] = "Bearer " + key
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
@@ -3021,17 +3023,54 @@ def _zhipu_video(prompt, out_path, status_cb=None):
     return False
 
 
+def _replicate_video(prompt, out_path, status_cb=None):
+    """MiniMax/Hailuo video-01 via Replicate (free test runs for new accounts)."""
+    token = os.environ.get("REPLICATE_API_TOKEN", "").strip()
+    if not token:
+        return False
+    created = _http_json("POST", "https://api.replicate.com/v1/models/minimax/video-01/predictions",
+                         {"input": {"prompt": prompt[:2000]}}, key=token,
+                         extra_headers={"Prefer": "wait=20"})
+    pred_id = created.get("id")
+    if not pred_id:
+        print("[replicate] no prediction id:", str(created)[:300])
+        return False
+    get_url = (created.get("urls") or {}).get("get") or \
+        ("https://api.replicate.com/v1/predictions/%s" % pred_id)
+    for _ in range(120):  # up to ~10 min
+        time.sleep(5)
+        data = _http_json("GET", get_url, key=token)
+        status = str(data.get("status") or "").lower()
+        if status_cb:
+            status_cb("🎬 Генерация видео (Hailuo)…")
+        if status == "succeeded":
+            out = data.get("output")
+            url = out[0] if isinstance(out, list) and out else out
+            return bool(url) and _download_url(url, out_path)
+        if status in ("failed", "canceled"):
+            print("[replicate] failed:", str(data)[:400])
+            return False
+    print("[replicate] timeout")
+    return False
+
+
 def generate_real_video(prompt, out_path, status_cb=None):
     """Real text-to-video via a free Chinese provider key, if one is configured.
 
-    Zhipu CogVideoX-Flash goes first (its free tier is not overloaded right
-    now), Agnes Flash is the backup (its free queue is often full)."""
+    Zhipu CogVideoX-Flash first, then Replicate's Hailuo, then Agnes Flash
+    (its free queue is often full)."""
     if os.environ.get("ZHIPU_API_KEY", "").strip():
         try:
             if _zhipu_video(prompt, out_path, status_cb):
                 return True
         except Exception as e:
             print("[zhipu]", e)
+    if os.environ.get("REPLICATE_API_TOKEN", "").strip():
+        try:
+            if _replicate_video(prompt, out_path, status_cb):
+                return True
+        except Exception as e:
+            print("[replicate]", e)
     if os.environ.get("AGNES_API_KEY", "").strip():
         try:
             if _agnes_video(prompt, out_path, status_cb):
@@ -3052,7 +3091,8 @@ def process_ai_video(chat_id, msg, prompt, business=None):
     tmp = tempfile.mkdtemp(prefix="aivideo_")
     try:
         visual_prompt, narration_text = split_video_prompt(prompt)
-        if os.environ.get("AGNES_API_KEY", "").strip() or os.environ.get("ZHIPU_API_KEY", "").strip():
+        if any(os.environ.get(k, "").strip() for k in
+               ("ZHIPU_API_KEY", "REPLICATE_API_TOKEN", "AGNES_API_KEY")):
             set_status("🎬 Генерирую настоящее видео (нейросеть)…")
             real = os.path.join(tmp, "real.mp4")
             if generate_real_video(visual_prompt, real, status_cb=set_status):

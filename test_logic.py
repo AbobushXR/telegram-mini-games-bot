@@ -880,6 +880,23 @@ def test_ai_video_and_animate():
         calls.clear()
         assert bot.generate_real_video("кот бежит", "/tmp/x.mp4")
         assert calls[0][2]["model"] == "cogvideox-flash"
+        # Replicate (MiniMax/Hailuo) provider
+        os.environ.pop("ZHIPU_API_KEY", None)
+        os.environ["REPLICATE_API_TOKEN"] = "r8_test"
+        calls.clear()
+
+        def fake_replicate(method, url, payload=None, key=None, timeout=60, extra_headers=None):
+            calls.append((method, url, payload))
+            if method == "POST":
+                return {"id": "pred1", "status": "starting",
+                        "urls": {"get": "https://api.replicate.com/v1/predictions/pred1"}}
+            return {"status": "succeeded", "output": ["https://example.com/r.mp4"]}
+
+        bot._http_json = fake_replicate
+        assert bot.generate_real_video("кот бежит", "/tmp/x.mp4")
+        assert calls[0][1].endswith("/models/minimax/video-01/predictions")
+        assert calls[0][2]["input"]["prompt"] == "кот бежит"
+        os.environ.pop("REPLICATE_API_TOKEN", None)
     finally:
         bot._http_json, bot._download_url, bot.time.sleep = orig_http, orig_dl, orig_sleep
         os.environ.pop("AGNES_API_KEY", None)
