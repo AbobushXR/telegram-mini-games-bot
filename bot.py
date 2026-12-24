@@ -1086,7 +1086,7 @@ def ms_number(sess, x, y):
                if (x + dx, y + dy) in (sess.get("ms_mines") or set()))
 
 
-DIGIT_EMOJI = "0️⃣1️⃣2️⃣3️⃣4️⃣5️⃣6️⃣7️⃣8️⃣9️⃣"
+DIGIT_EMOJI = ["0️⃣", "1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣"]
 
 
 def ms_cell_face(sess, x, y):
@@ -1107,10 +1107,10 @@ def render_mines(sess):
     opened = sess.get("ms_opened") or set()
     rows = []
     for y in range(MS_H):
-        rows.append("".join(ms_cell_face(sess, x, y) for x in range(MS_W)))
+        rows.append(" ".join(ms_cell_face(sess, x, y) for x in range(MS_W)))
     left = MS_W * MS_H - MS_MINES - len(opened - (sess.get("ms_mines") or set()))
-    return ("<b>💣 Сапёр</b>  осталось клеток: %d\n<pre>%s</pre>\n"
-            "Жми клетки кнопками ниже." % (max(left, 0), html.escape("\n".join(rows))))
+    return ("<b>💣 Сапёр</b>  осталось клеток: %d\n%s\n"
+            "Жми клетки кнопками ниже." % (max(left, 0), "\n".join(rows)))
 
 
 def mines_keyboard(sess):

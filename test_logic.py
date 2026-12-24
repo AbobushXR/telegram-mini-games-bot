@@ -667,8 +667,9 @@ def test_big_additions():
     face = bot.ms_cell_face(s2, 0, 0) if (0, 0) not in s2["ms_mines"] else None
     if face is not None:
         assert face in bot.DIGIT_EMOJI or face == "⬜"
+    assert len(bot.DIGIT_EMOJI) == 10 and bot.DIGIT_EMOJI[3] == "3️⃣"
     kb_rows = bot.mines_keyboard(s2)["inline_keyboard"]
-    assert any("⬛" in b["text"] or b["text"] in bot.DIGIT_EMOJI or b["text"] in "💥💣⬜"
+    assert any(b["text"] in bot.DIGIT_EMOJI or b["text"] in ("💥", "💣", "⬜", "⬛")
                for r in kb_rows for b in r)
     # XP + achievements + top
     bot.xp_map[42] = 90
