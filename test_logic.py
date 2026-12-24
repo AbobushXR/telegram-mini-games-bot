@@ -473,10 +473,12 @@ def test_whatsapp():
 def test_shakal():
     import subprocess
     import tempfile
-    widths = [bot.shakal_params(l)[0] for l in (1, 2, 3, 4, 5)]
+    widths = [bot.shakal_params(l)[0] for l in (1, 2, 3, 4, 5, 6)]
     assert widths == sorted(widths, reverse=True)
     f = bot.shakal_filter(5)
     assert "flags=neighbor" in f and "noise=" in f and "fps=5" in f
+    bunker = bot.shakal_filter(6)
+    assert "vignette=" in bunker and "hue=" in bunker and "fps=4" in bunker
     # multipart body must use the real boundary for the file part (regression test)
     import urllib.request as _ur2
     captured = {}

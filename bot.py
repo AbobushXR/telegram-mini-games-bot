@@ -1843,7 +1843,8 @@ def shakal_media(msg, chat_id):
 def shakal_keyboard():
     return kb([
         [btn("1 😀", "shakal_lvl:1"), btn("2 🙂", "shakal_lvl:2"), btn("3 🦧", "shakal_lvl:3")],
-        [btn("4 😵", "shakal_lvl:4"), btn("5 ☠️ Макс. шакал", "shakal_lvl:5")],
+        [btn("4 😵", "shakal_lvl:4"), btn("5 ☠️", "shakal_lvl:5"),
+         btn("6 🏚 Бункер", "shakal_lvl:6")],
     ])
 
 
@@ -1858,7 +1859,7 @@ def pending_shakal_fresh(chat_id):
 def start_shakal_command(chat_id, msg, arg, business=None):
     """Interactive flow: /shakal -> send a video -> pick a level with buttons
     (a level given right away, e.g. /shakal 5 on a reply, skips the buttons)."""
-    level = clamp_count(arg, default=3, lo=1, hi=5) if (arg or "").isdigit() else None
+    level = clamp_count(arg, default=3, lo=1, hi=6) if (arg or "").isdigit() else None
     media = shakal_media(msg, chat_id)
     if media and level is not None:
         launch_shakal(chat_id, media, level, business)
@@ -1892,16 +1893,20 @@ def take_shakal_video(chat_id, msg, business=None):
 
 
 def shakal_params(level):
-    level = max(1, min(int(level), 5))
+    level = max(1, min(int(level), 6))
     return {1: (320, 12, 38), 2: (256, 10, 42), 3: (192, 8, 45),
-            4: (128, 6, 48), 5: (96, 5, 51)}[level]
+            4: (128, 6, 48), 5: (96, 5, 51), 6: (80, 4, 51)}[level]
 
 
 def shakal_filter(level):
+    level = max(1, min(int(level), 6))
     width, fps, _crf = shakal_params(level)
-    return ("fps=%d,scale=%d:-2:flags=neighbor,scale=iw*4:ih*4:flags=neighbor,"
+    base = ("fps=%d,scale=%d:-2:flags=neighbor,scale=iw*4:ih*4:flags=neighbor,"
             "eq=contrast=1.25:saturation=1.7:brightness=-0.03,"
-            "noise=alls=45:allf=t,format=yuv420p" % (fps, width))
+            "noise=alls=45:allf=t" % (fps, width))
+    if level == 6:  # 🏚 "bunker": sepia, dark vignette, extra mushy
+        base += ",hue=h=35:s=0.45,eq=brightness=-0.06:saturation=0.35,vignette=PI/4.5"
+    return base + ",format=yuv420p"
 
 
 def shakal_status(pct, label):
@@ -3245,7 +3250,7 @@ def handle_callback(cq):
         dev_disconnect(chat_id)
         return
     if data.startswith("shakal_lvl:"):
-        level = clamp_count(data.split(":", 1)[1], default=3, lo=1, hi=5)
+        level = clamp_count(data.split(":", 1)[1], default=3, lo=1, hi=6)
         item = pending_shakal_fresh(chat_id)
         if item and item.get("started"):
             answer_callback(cb_id, "🦧 Уже обрабатываю это видео…")
