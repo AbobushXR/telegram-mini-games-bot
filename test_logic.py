@@ -743,6 +743,26 @@ def test_audio_shakal():
     bot.recent_audio.clear()
 
 
+def test_photo_media():
+    # a photo sent "as file" arrives as a document, not a photo message
+    msg = {"reply_to_message": {"document": {"file_id": "img1", "mime_type": "image/png",
+                                              "file_name": "spongebob.png"}}}
+    assert bot.find_media(msg, 5, want_photo=True)["file_id"] == "img1"
+    # status is shown immediately, even when no photo can be found
+    bot.recent_photo.clear()
+    bot.recent_media.clear()
+    sent, edits = [], []
+    orig_s, orig_e = bot.send_message, bot.edit_message
+    bot.send_message = lambda chat_id, text, kb=None, business=None: sent.append(text) or {"message_id": 9}
+    bot.edit_message = lambda chat_id, mid, text, kb=None, business=None: edits.append(text) or True
+    try:
+        bot.process_media_transform(5, {}, "shakalimg", "3")
+    finally:
+        bot.send_message, bot.edit_message = orig_s, orig_e
+    assert sent and "Обрабатываю" in sent[0]
+    assert edits and "Не вижу фото" in edits[0]
+
+
 def test_secretary_instruction():
     bot.BOT_USERNAME = "MySuperGame2026_bot"
     t = bot.secretary_text()
@@ -916,6 +936,7 @@ if __name__ == "__main__":
     test_clear_chat(); print("clear chat OK")
     test_connect_group(); print("connect to group OK")
     test_secretary_instruction(); print("secretary instruction OK")
+    test_photo_media(); print("photo media OK")
     test_audio_shakal(); print("audio shakal OK")
     test_button_mode(); print("button mode OK")
     test_big_additions(); print("big additions OK")

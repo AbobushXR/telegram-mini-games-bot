@@ -111,7 +111,8 @@ SHK_PATH = os.environ.get("SHK_PATH", os.path.join(
 def save_shakal_state():
     try:
         data = {"pending": {str(k): v for k, v in pending_shakal.items()},
-                "recent": {str(k): [v[0], v[1]] for k, v in recent_media.items()}}
+                "recent": {str(k): [v[0], v[1]] for k, v in recent_media.items()},
+                "recent_photo": {str(k): [v[0], v[1]] for k, v in recent_photo.items()}}
         with open(SHK_PATH, "w", encoding="utf-8") as f:
             json.dump(data, f)
     except Exception as e:
@@ -126,6 +127,8 @@ def load_shakal_state():
             pending_shakal[int(k)] = v
         for k, v in (data.get("recent") or {}).items():
             recent_media[int(k)] = (v[0], v[1])
+        for k, v in (data.get("recent_photo") or {}).items():
+            recent_photo[int(k)] = (v[0], v[1])
     except Exception:
         pass
 restore_mode = {}         # chat_id -> True: bring back deleted messages
@@ -2726,6 +2729,14 @@ pending_audio = {}        # chat_id -> {"media", "level", "ts", "started"}: inte
 MEDIA_CMDS = ("gif", "speed", "rvideo", "sticker", "shakalimg", "asciiimg", "meme")
 
 
+def _is_image_doc(obj):
+    if not obj or not obj.get("file_id"):
+        return False
+    name = (obj.get("file_name") or "").lower()
+    return (obj.get("mime_type") or "").startswith("image/") or \
+        name.endswith((".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"))
+
+
 def find_media(msg, chat_id, want_photo=False):
     rt = msg.get("reply_to_message") or {}
     if want_photo:
@@ -2733,8 +2744,16 @@ def find_media(msg, chat_id, want_photo=False):
             sizes = src.get("photo") or []
             if sizes:
                 return sizes[-1]
+            doc = src.get("document") or {}
+            if _is_image_doc(doc):  # photo sent "as file"
+                return doc
         item = recent_photo.get(chat_id)
-        return item[0] if item and time.time() - item[1] < 600 else None
+        if item and time.time() - item[1] < 600:
+            return item[0]
+        item = recent_media.get(chat_id)
+        if item and time.time() - item[1] < 600 and _is_image_doc(item[0]):
+            return item[0]
+        return None
     return shakal_media(msg, chat_id)
 
 
@@ -2807,20 +2826,27 @@ def make_meme(data, top, bottom):
 
 
 def process_media_transform(chat_id, msg, kind, arg, business=None):
+    status = send_message(chat_id, "⏳ Обрабатываю…", business=business)
+    status_mid = status.get("message_id") if status else None
+
+    def fail(text):
+        if status_mid:
+            edit_message(chat_id, status_mid, text, business=business)
+        else:
+            send_message(chat_id, text, business=business)
+
     want_photo = kind in ("shakalimg", "asciiimg", "meme") or (
         kind == "sticker" and bool(find_media(msg, chat_id, want_photo=True))
         and not touched_video(msg, chat_id))
     media = find_media(msg, chat_id, want_photo=want_photo)
     if not media:
         what = "фото" if want_photo else "видео"
-        send_message(chat_id, "🦧 Пришли %s или ответь командой <code>/%s</code> на %s." %
-                     (what, kind, what), business=business)
+        fail("🦧 Не вижу %s. Пришли его или ответь командой <code>/%s</code> на %s." %
+             (what, kind, what))
         return
     if (media.get("file_size") or 0) > 20_000_000:
-        send_message(chat_id, "🦧 Файл больше 20 МБ — бот такое не скачает.", business=business)
+        fail("🦧 Файл больше 20 МБ — бот такое не скачает.")
         return
-    status = send_message(chat_id, "⏳ Обрабатываю…", business=business)
-    status_mid = status.get("message_id") if status else None
     tmp = tempfile.mkdtemp(prefix="media_")
     try:
         inp = download_telegram_media(media, tmp, "in.bin")
