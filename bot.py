@@ -21,7 +21,10 @@ import operator
 import os
 import random
 import re
+import shutil
 import ssl
+import subprocess
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -1520,11 +1523,12 @@ TOOLS_TEXT = (
     "<code>/slow 10</code> / <code>/slow off</code> — медленный режим группы\n\n"
     "<b>✨ Эффекты:</b>\n"
     "<code>/anim текст</code> — анимированный текст\n"
+    "<code>/shakal 5</code> — «шакал» для видео (ответь на видео)\n"
     "<code>/hack текст</code> — «взлом»: символы превращаются в текст\n"
     "<code>/magic текст</code> — магия из сердца\n"
     "<code>/loading текст</code> — загрузка с прогресс-баром\n"
     "<code>/wave текст</code> <code>/spoiler текст</code> <code>/magnet текст</code>\n"
-    "<code>/pacman текст</code> <code>/roulette текст</code> <code>/weather текст</code>\n"
+    "<code>/pacmanfx текст</code> <code>/roulette текст</code> <code>/weather текст</code>\n"
     "<code>/glitch текст</code> <code>/typo текст</code> <code>/selfdestruct текст</code>\n"
     "<code>/walk текст</code> / <code>/3dwalk текст</code> — прогулка туда-сюда\n"
     "<code>/backrooms текст</code> — прогулка в бэкрумсе\n"
@@ -1753,6 +1757,102 @@ def play_typing(chat_id, text, business=None):
         edit_message(chat_id, mid, f, business=business)
 
 
+def ffmpeg_exe():
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
+def replied_video(msg):
+    rt = msg.get("reply_to_message") or {}
+    for key in ("video", "video_note", "animation", "document"):
+        obj = rt.get(key) or {}
+        if obj.get("file_id"):
+            return obj
+    return None
+
+
+def shakal_params(level):
+    level = max(1, min(int(level), 5))
+    return {1: (320, 12, 38), 2: (256, 10, 42), 3: (192, 8, 45),
+            4: (128, 6, 48), 5: (96, 5, 51)}[level]
+
+
+def shakal_filter(level):
+    width, fps, _crf = shakal_params(level)
+    return ("fps=%d,scale=%d:-2:flags=neighbor,scale=iw*4:ih*4:flags=neighbor,"
+            "eq=contrast=1.25:saturation=1.7:brightness=-0.03,"
+            "noise=alls=45:allf=t,format=yuv420p" % (fps, width))
+
+
+def send_video_file(chat_id, path, caption, business=None):
+    boundary = "----shakal" + uuid.uuid4().hex
+    parts = []
+    fields = {"chat_id": str(chat_id), "caption": caption}
+    if business:
+        fields["business_connection_id"] = business
+    for k, v in fields.items():
+        parts.append(("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n"
+                      % (boundary, k, v)).encode())
+    with open(path, "rb") as f:
+        data = f.read()
+    parts.append(("--%s\r\nContent-Disposition: form-data; name=\"video\"; "
+                  "filename=\"shakal.mp4\"\r\nContent-Type: video/mp4\r\n\r\n").encode() + data + b"\r\n")
+    parts.append(("--%s--\r\n" % boundary).encode())
+    req = urllib.request.Request(API + "sendVideo", data=b"".join(parts), method="POST",
+                                 headers={"Content-Type": "multipart/form-data; boundary=" + boundary})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return r.status == 200
+    except Exception as e:
+        print("[shakal] sendVideo:", e)
+        return False
+
+
+def process_shakal(chat_id, media, level, business=None):
+    exe = ffmpeg_exe()
+    if not exe:
+        send_message(chat_id, "🦧 ffmpeg не найден на сервере.", business=business)
+        return
+    if (media.get("file_size") or 0) > 20_000_000:
+        send_message(chat_id, "🦧 Видео больше 20 МБ — бот такое не скачает.", business=business)
+        return
+    info = api_call("getFile", {"file_id": media["file_id"]})
+    if not info or not info.get("file_path"):
+        send_message(chat_id, "🦧 Не смог получить файл видео.", business=business)
+        return
+    _w, _fps, crf = shakal_params(level)
+    tmp = tempfile.mkdtemp(prefix="shakal_")
+    inp, outp = os.path.join(tmp, "in.mp4"), os.path.join(tmp, "shakal.mp4")
+    try:
+        url = "https://api.telegram.org/file/bot%s/%s" % (TOKEN, info["file_path"])
+        with urllib.request.urlopen(url, timeout=90) as r, open(inp, "wb") as f:
+            shutil.copyfileobj(r, f, 1024 * 256)
+        proc = subprocess.run(
+            [exe, "-y", "-i", inp, "-vf", shakal_filter(level),
+             "-c:v", "libx264", "-preset", "ultrafast", "-crf", str(crf),
+             "-c:a", "aac", "-b:a", "32k", "-movflags", "+faststart", outp],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+        if proc.returncode != 0 or not os.path.exists(outp):
+            print("[shakal] ffmpeg:", proc.stderr.decode(errors="ignore")[-500:])
+            send_message(chat_id, "🦧 Не вышло обработать это видео.", business=business)
+            return
+        if send_video_file(chat_id, outp, "🦧 Шакал x%d" % level, business=business):
+            record_id(chat_id, None)
+        else:
+            send_message(chat_id, "🦧 Не смог отправить готовое видео.", business=business)
+    except Exception as e:
+        print("[shakal]", e)
+        send_message(chat_id, "🦧 Ошибка обработки видео.", business=business)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 HEART_PATTERN = [
     "..XX...XX..",
     ".XXXX.XXXX.",
@@ -1979,7 +2079,7 @@ TEXT_EFFECTS = ("hack", "magic", "loading", "wave", "spoiler", "magnet",
                 "roulette", "weather", "glitch", "typo", "selfdestruct", "walk", "3dwalk",
                 "backrooms", "pacmanfx")
 # commands whose own message is removed afterwards, leaving only the animation
-EFFECT_COMMANDS = set(TEXT_EFFECTS) | set(ANIMATIONS) | {"anim", "type", "typing", "rainbow"}
+EFFECT_COMMANDS = set(TEXT_EFFECTS) | set(ANIMATIONS) | {"anim", "type", "typing", "rainbow", "shakal"}
 
 
 def text_effect(cmd, content):
@@ -2419,6 +2519,16 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
                 send_message(chat_id, ("🐢 Медленный режим: %d сек" % secs) if secs else "🐇 Медленный режим выключен")
             else:
                 send_message(chat_id, "Не вышло: нужны права админа.")
+        return True
+    if cmd == "shakal":
+        media = replied_video(msg)
+        if not media:
+            send_message(chat_id, "🦧 Ответь командой на видео: <code>/shakal</code> или <code>/shakal 5</code> "
+                                  "(сила качества 1–5, видео до 20 МБ).")
+        else:
+            level = clamp_count(arg, default=3, lo=1, hi=5)
+            threading.Thread(target=process_shakal, args=(chat_id, media, level),
+                             daemon=True).start()
         return True
     if cmd == "anim":
         content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
@@ -3504,6 +3614,18 @@ def handle_business_message(msg):
             muted.pop((chat_id, target), None)
             save_muted()
             send_message(chat_id, "🔊 Мут снят.", business=conn)
+        return
+    if cmd == "shakal":  # video downgrade works in automation chats too
+        api_call("deleteBusinessMessages",
+                 {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
+        media = replied_video(msg)
+        if not media:
+            send_message(chat_id, "🦧 Ответь командой на видео: <code>/shakal</code> или <code>/shakal 5</code>",
+                         business=conn)
+        else:
+            level = clamp_count(arg, default=3, lo=1, hi=5)
+            threading.Thread(target=process_shakal, args=(chat_id, media, level, conn),
+                             daemon=True).start()
         return
     if cmd in CMD_TO_GAME:  # games work in chat-automation conversations too
         with lock:

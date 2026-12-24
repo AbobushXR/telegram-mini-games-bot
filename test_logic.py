@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Logic tests without Telegram: games, rendering, duels."""
+import os
 import time
 
 import bot
@@ -467,6 +468,40 @@ def test_whatsapp():
     assert "1..50" in bot.wa_command("/roll 50")
     assert bot.wa_command("привет") is None
     assert bot.plain("<b>Да</b> ✅ &amp;") == "Да ✅ &"
+
+
+def test_shakal():
+    import subprocess
+    import tempfile
+    widths = [bot.shakal_params(l)[0] for l in (1, 2, 3, 4, 5)]
+    assert widths == sorted(widths, reverse=True)
+    f = bot.shakal_filter(5)
+    assert "flags=neighbor" in f and "noise=" in f and "fps=5" in f
+    msg = {"reply_to_message": {"video": {"file_id": "abc", "file_size": 1000}}}
+    assert bot.replied_video(msg)["file_id"] == "abc"
+    assert bot.replied_video({"reply_to_message": {"text": "hi"}}) is None
+    # too-big videos are rejected before any download
+    sent = []
+    orig = bot.send_message
+    bot.send_message = lambda chat_id, text, kb=None, business=None: sent.append(text) or True
+    try:
+        bot.process_shakal(1, {"file_id": "x", "file_size": 21_000_000}, 3)
+    finally:
+        bot.send_message = orig
+    assert sent and "20 МБ" in sent[0]
+    # real ffmpeg run on a tiny generated video (skipped if ffmpeg is absent)
+    exe = bot.ffmpeg_exe()
+    if exe:
+        with tempfile.TemporaryDirectory() as d:
+            src, dst = d + "/in.mp4", d + "/out.mp4"
+            subprocess.run([exe, "-y", "-f", "lavfi", "-i", "testsrc=duration=1:size=320x240:rate=10",
+                            "-c:v", "libx264", "-pix_fmt", "yuv420p", src],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            proc = subprocess.run([exe, "-y", "-i", src, "-vf", bot.shakal_filter(5),
+                                   "-c:v", "libx264", "-preset", "ultrafast", "-crf", "51",
+                                   "-an", dst],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            assert proc.returncode == 0 and os.path.getsize(dst) > 0
 
 
 def test_secretary_instruction():
