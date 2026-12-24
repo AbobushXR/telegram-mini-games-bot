@@ -2548,6 +2548,9 @@ def voices_text():
         v, rate, pitch, label = VOICE_PRESETS[cmd]
         lines.append("• <code>/%s</code> %s (%s, %s, %s)" % (cmd, label, v, rate, pitch))
         seen.add(cmd)
+    lines.append("\n🎭 <b>Персонажи</b> (похожие мультяшные голоса):")
+    for c in ("spongebob", "patrick", "squidward", "robot", "grandpa", "kid"):
+        lines.append("• <code>/voice_%s текст</code>" % c)
     lines.append("\n🎤 Своим голосом: ответь <code>/myvoice</code> на голосовое "
                  "(пресеты: deep, chipmunk, robot, echo).")
     return "\n".join(lines)
@@ -2575,13 +2578,64 @@ def make_tts_audio(text, path, voice, rate="+0%", pitch="+0Hz"):
         return False
 
 
+CHAR_VOICES = {  # character-style voices: base TTS + ffmpeg pitch/tempo shaping
+    "spongebob": ("m", "aresample=44100,asetrate=44100*1.45,aresample=44100,atempo=0.69,vibrato=f=6:d=0.3"),
+    "patrick": ("m", "aresample=44100,asetrate=44100*0.7,aresample=44100,atempo=1.43,lowpass=f=2500"),
+    "squidward": ("m", "aresample=44100,asetrate=44100*0.9,aresample=44100,atempo=1.11,"
+                      "equalizer=f=1200:width_type=o:width=2:g=8"),
+    "robot": ("m", "vibrato=f=25:d=0.6,chorus=0.5:0.9:55:0.4:0.25:2,lowpass=f=3000"),
+    "grandpa": ("m", "aresample=44100,asetrate=44100*0.8,aresample=44100,atempo=1.25,"
+                    "vibrato=f=5:d=0.4,lowpass=f=2800"),
+    "kid": ("f", "aresample=44100,asetrate=44100*1.6,aresample=44100,atempo=0.63"),
+}
+CHAR_VOICE_CMDS = {}
+for _c in CHAR_VOICES:
+    CHAR_VOICE_CMDS["voice_" + _c] = _c
+    CHAR_VOICE_CMDS[_c] = _c
+
+
+def make_character_tts(text, path, char):
+    base, afilter = CHAR_VOICES[char]
+    voice = "ru-RU-DmitryNeural" if base == "m" else "ru-RU-SvetlanaNeural"
+    base_path = path + ".base.mp3"
+    if not make_tts_audio(text, base_path, voice):
+        return False
+    exe = ffmpeg_exe()
+    if not exe:
+        return False
+    proc = subprocess.run([exe, "-y", "-i", base_path, "-vn", "-filter:a", afilter,
+                           "-c:a", "libmp3lame", "-b:a", "96k", path],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+    if proc.returncode != 0:
+        print("[charvoice] ffmpeg:", proc.stderr.decode(errors="ignore")[-400:])
+        return False
+    return os.path.exists(path) and os.path.getsize(path) > 0
+
+
+def make_any_tts(text, path, voice_key=None):
+    if voice_key in CHAR_VOICES:
+        return make_character_tts(text, path, voice_key)
+    v, r, p = tts_params(voice_key or "voice")
+    return make_tts_audio(text, path, v, r, p)
+
+
+def parse_voice_prefix(text):
+    """'voice:spongebob Привет' -> ('spongebob', 'Привет'); otherwise (None, text)."""
+    m = re.match(r"voice:([a-z0-9_]+)\s+(.+)", (text or "").strip(), re.S)
+    if m and (m.group(1) in CHAR_VOICES or m.group(1) in VOICE_PRESETS):
+        return m.group(1), m.group(2).strip()
+    return None, text
+
+
 def process_voice(chat_id, text, voice="ru-RU-SvetlanaNeural", business=None,
-                  rate="+0%", pitch="+0Hz"):
+                  rate="+0%", pitch="+0Hz", character=None):
     status = send_message(chat_id, "🔊 Озвучиваю текст…", business=business)
     tmp = tempfile.mkdtemp(prefix="tts_")
     path = os.path.join(tmp, "voice.mp3")
     try:
-        if not make_tts_audio(text, path, voice, rate, pitch):
+        ok = (make_character_tts(text, path, character) if character in CHAR_VOICES
+              else make_tts_audio(text, path, voice, rate, pitch))
+        if not ok:
             if status and status.get("message_id"):
                 edit_message(chat_id, status["message_id"],
                              "🔊 Не смог озвучить текст.", business=business)
@@ -2849,7 +2903,7 @@ def probe_duration(exe, path):
 
 
 def finish_slideshow_media(chat_id, tmp, paths, kinds, text, business=None,
-                           status_mid=None, caption_prefix="🎬 Слайдшоу"):
+                           status_mid=None, caption_prefix="🎬 Слайдшоу", voice=None):
     """TTS + encode + send for already-downloaded media files."""
     exe = ffmpeg_exe()
 
@@ -2866,7 +2920,7 @@ def finish_slideshow_media(chat_id, tmp, paths, kinds, text, business=None,
     total = 0.0
     if text:
         apath = os.path.join(tmp, "voice.mp3")
-        if make_tts_audio(text[:1000], apath, "ru-RU-SvetlanaNeural"):
+        if make_any_tts(text[:1000], apath, voice):
             audio_path = apath
             total = probe_duration(exe, apath)
     if not total:
@@ -3091,6 +3145,7 @@ def process_ai_video(chat_id, msg, prompt, business=None):
     tmp = tempfile.mkdtemp(prefix="aivideo_")
     try:
         visual_prompt, narration_text = split_video_prompt(prompt)
+        voice_key, narration_text = parse_voice_prefix(narration_text) if narration_text else (None, None)
         if any(os.environ.get(k, "").strip() for k in
                ("ZHIPU_API_KEY", "REPLICATE_API_TOKEN", "AGNES_API_KEY")):
             set_status("🎬 Генерирую настоящее видео (нейросеть)…")
@@ -3099,7 +3154,7 @@ def process_ai_video(chat_id, msg, prompt, business=None):
                 final = real
                 if narration_text:
                     apath = os.path.join(tmp, "voice.mp3")
-                    if make_tts_audio(narration_text[:1000], apath, "ru-RU-SvetlanaNeural"):
+                    if make_any_tts(narration_text[:1000], apath, voice_key):
                         muxed = os.path.join(tmp, "final.mp4")
                         exe = ffmpeg_exe()
                         proc = subprocess.run(
@@ -3139,7 +3194,7 @@ def process_ai_video(chat_id, msg, prompt, business=None):
         set_status("🎬 Собираю видео и озвучку…")
         finish_slideshow_media(chat_id, tmp, paths, kinds, narration_text or visual_prompt,
                                business=business, status_mid=status_mid,
-                               caption_prefix="🎬 Видео сгенерировано")
+                               caption_prefix="🎬 Видео сгенерировано", voice=voice_key)
     except Exception as e:
         print("[aivideo]", e)
         set_status("🎬 Ошибка генерации видео.")
@@ -3197,8 +3252,9 @@ def process_animate(chat_id, msg, text, business=None):
             return
         audio_path, dur = None, 5.0
         if text:
+            voice_key, text = parse_voice_prefix(text)
             apath = os.path.join(tmp, "voice.mp3")
-            if make_tts_audio(text[:1000], apath, "ru-RU-SvetlanaNeural"):
+            if make_any_tts(text[:1000], apath, voice_key):
                 audio_path = apath
                 dur = probe_duration(exe, apath) or 5.0
         outp = os.path.join(tmp, "animated.mp4")
@@ -3245,7 +3301,7 @@ def take_pending_prompt(chat_id, msg, text, business=None):
     return False
 
 
-def process_slideshow(chat_id, photos, text, business=None):
+def process_slideshow(chat_id, photos, text, business=None, voice=None):
     exe = ffmpeg_exe()
     status = send_message(chat_id, "🎬 Собираю видео из фото…", business=business)
     status_mid = status.get("message_id") if status else None
@@ -3271,7 +3327,7 @@ def process_slideshow(chat_id, photos, text, business=None):
             fail("🎬 Не смог скачать фото.")
             return
         finish_slideshow_media(chat_id, tmp, paths, kinds, text,
-                               business=business, status_mid=status_mid)
+                               business=business, status_mid=status_mid, voice=voice)
     except Exception as e:
         print("[slideshow]", e)
         fail("🎬 Ошибка сборки видео.")
@@ -3305,6 +3361,19 @@ def start_slideshow_command(chat_id, msg, text_arg, business=None):
                               "Потом напиши текст озвучки или /done.", business=business)
 
 
+def slideshow_voice_keyboard():
+    return kb([
+        [btn("👩 Светлана", "slvoice:voice"), btn("🧔 Дмитрий", "slvoice:voice_m")],
+        [btn("🧽 Спанч Боб", "slvoice:spongebob"), btn("🟣 Патрик", "slvoice:patrick")],
+        [btn("🤖 Робот", "slvoice:robot"), btn("🧒 Ребёнок", "slvoice:kid")],
+    ])
+
+
+def ask_slideshow_voice(chat_id, business=None):
+    send_message(chat_id, "🔊 Выбери голос озвучки:", slideshow_voice_keyboard(),
+                 business=business)
+
+
 def take_slideshow_photo(chat_id, msg, text, business=None):
     item = pending_slideshow_fresh(chat_id)
     media = attached_slideshow_media(msg)
@@ -3316,10 +3385,7 @@ def take_slideshow_photo(chat_id, msg, text, business=None):
     caption = (text or "").strip()
     if not item.get("text") and caption and not caption.startswith("/"):
         item["text"] = caption
-        launch = (list(item["photos"]), caption)
-        pending_slideshow.pop(chat_id, None)
-        threading.Thread(target=process_slideshow, args=(chat_id, launch[0], launch[1], business),
-                         daemon=True).start()
+        ask_slideshow_voice(chat_id, business)
         return True
     send_message(chat_id, "📸 Фото %d/%d. Ещё фото или напиши текст озвучки (/done — без текста)." %
                  (len(item["photos"]), 10), business=business)
@@ -3331,10 +3397,8 @@ def take_slideshow_text(chat_id, text, business=None):
     if not item or not item.get("photos") or not (text or "").strip() or text.startswith("/"):
         return False
     item["text"] = text.strip()
-    photos = list(item["photos"])
-    pending_slideshow.pop(chat_id, None)
-    threading.Thread(target=process_slideshow, args=(chat_id, photos, item["text"], business),
-                     daemon=True).start()
+    item["ts"] = time.time()
+    ask_slideshow_voice(chat_id, business)
     return True
 
 
@@ -3879,7 +3943,8 @@ TEXT_EFFECTS = ("hack", "magic", "loading", "wave", "spoiler", "magnet",
                 "backrooms", "pacmanfx")
 # commands whose own message is removed afterwards, leaving only the animation
 EFFECT_COMMANDS = (set(TEXT_EFFECTS) | set(ANIMATIONS)
-                   | {"anim", "type", "typing", "rainbow", "shakal", "myvoice"} | set(VOICE_COMMANDS))
+                   | {"anim", "type", "typing", "rainbow", "shakal", "myvoice"}
+                   | set(VOICE_COMMANDS) | set(CHAR_VOICE_CMDS))
 
 
 def text_effect(cmd, content):
@@ -3937,6 +4002,11 @@ def take_pending_effect(chat_id, uid):
 
 def run_effect(chat_id, cmd, content, business=None):
     """Run any text effect by name (used by commands, buttons and pending text)."""
+    if cmd in CHAR_VOICE_CMDS:
+        threading.Thread(target=process_voice,
+                         args=(chat_id, content, "ru-RU-DmitryNeural", business),
+                         kwargs={"character": CHAR_VOICE_CMDS[cmd]}, daemon=True).start()
+        return
     if cmd in VOICE_COMMANDS:
         _v, _r, _p = tts_params(cmd)
         threading.Thread(target=process_voice, args=(chat_id, content, _v, business), kwargs={"rate": _r, "pitch": _p},
@@ -4437,11 +4507,15 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
             else:
                 send_message(chat_id, "Не вышло: нужны права админа.")
         return True
-    if cmd in VOICE_COMMANDS:
+    if cmd in CHAR_VOICE_CMDS or cmd in VOICE_COMMANDS:
         content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
         if not content:
             send_message(chat_id, "Напиши так: <code>/voice Привет мир</code> "
-                                  "(мужской голос: <code>/voice_m текст</code>)")
+                                  "(голоса: /voices, персонажи: /voice_spongebob)")
+        elif cmd in CHAR_VOICE_CMDS:
+            threading.Thread(target=process_voice,
+                             args=(chat_id, content[:800], "ru-RU-DmitryNeural"),
+                             kwargs={"character": CHAR_VOICE_CMDS[cmd]}, daemon=True).start()
         else:
             threading.Thread(target=process_voice,
                              args=(chat_id, content[:800], tts_params(cmd)[0]), kwargs={"rate": tts_params(cmd)[1], "pitch": tts_params(cmd)[2]}, daemon=True).start()
@@ -5161,6 +5235,19 @@ def handle_callback(cq):
         send_message(chat_id, "🖼 Пришли фото следующим сообщением — оживлю его в видео "
                               "(подпись к фото = текст озвучки).",
                      business=cq.get("business_connection_id"))
+        return
+    if data.startswith("slvoice:"):
+        choice = data.split(":", 1)[1]
+        item = pending_slideshow_fresh(chat_id)
+        if not item or not item.get("photos") or not item.get("text"):
+            answer_callback(cb_id, "Сначала пришли фото и текст озвучки", alert=True)
+            return
+        photos, txt = list(item["photos"]), item["text"]
+        pending_slideshow.pop(chat_id, None)
+        answer_callback(cb_id, "🔊 Голос выбран")
+        threading.Thread(target=process_slideshow,
+                         args=(chat_id, photos, txt, cq.get("business_connection_id")),
+                         kwargs={"voice": choice}, daemon=True).start()
         return
     if data == "slideshowmenu":
         answer_callback(cb_id)
@@ -5888,6 +5975,15 @@ def handle_business_message(msg):
     if cmd in ("buttons", "btnmode"):
         send_message(chat_id, "⌨️ Кнопочный режим включается в личке с ботом: /buttons у @%s" %
                      (BOT_USERNAME or "MySuperGame2026_bot"), business=conn)
+        return
+    if cmd in CHAR_VOICE_CMDS:  # character voices in automation chats too
+        api_call("deleteBusinessMessages",
+                 {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
+        content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        if content:
+            threading.Thread(target=process_voice,
+                             args=(chat_id, content[:800], "ru-RU-DmitryNeural", conn),
+                             kwargs={"character": CHAR_VOICE_CMDS[cmd]}, daemon=True).start()
         return
     if cmd in VOICE_COMMANDS:  # read text aloud in automation chats too
         api_call("deleteBusinessMessages",

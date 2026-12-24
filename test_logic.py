@@ -814,9 +814,14 @@ def test_slideshow():
         bot.handle_message({"message_id": 3, "chat": {"id": 5, "type": "private"},
                             "from": {"id": 1, "first_name": "Ann"}, "text": "Мой рассказ"})
         time.sleep(0.3)
+        assert not processed  # now waiting for the voice choice button
+        bot.handle_callback({"id": "cb", "data": "slvoice:spongebob", "from": {"id": 1, "first_name": "Ann"},
+                             "message": {"message_id": 4, "chat": {"id": 5, "type": "private"}}})
+        time.sleep(0.3)
     finally:
         bot.send_message, bot.process_slideshow = orig_send, orig_proc
     assert processed and processed[0][0][2] == "Мой рассказ"
+    assert processed[0][1].get("voice") == "spongebob"
     bot.pending_slideshow.clear()
 
 
