@@ -2772,17 +2772,43 @@ def attached_photo(msg):
     return doc if _is_image_doc(doc) else None
 
 
-def slideshow_args(exe, images, audio_path, outp, per_dur):
+def attached_slideshow_media(msg):
+    """A photo or a short video attached to this message (for /slideshow)."""
+    photo = attached_photo(msg)
+    if photo:
+        return photo
+    media = message_media(msg)
+    if media:
+        return media
+    return None
+
+
+def media_is_video(media):
+    if "duration" in media:
+        return True
+    if (media.get("mime_type") or "").startswith("video/"):
+        return True
+    name = (media.get("file_name") or "").lower()
+    return name.endswith((".mp4", ".webm", ".mov", ".mkv", ".gif"))
+
+
+def slideshow_args(exe, images, audio_path, outp, per_dur, kinds=None):
+    kinds = kinds or [False] * len(images)
     args = [exe, "-y"]
-    for p in images:
-        args += ["-loop", "1", "-t", "%.2f" % per_dur, "-i", p]
+    for p, is_video in zip(images, kinds):
+        if is_video:
+            args += ["-t", "%.2f" % per_dur, "-i", p]
+        else:
+            args += ["-loop", "1", "-t", "%.2f" % per_dur, "-i", p]
     if audio_path:
         args += ["-i", audio_path]
     filters = []
-    for i in range(len(images)):
+    for i, is_video in enumerate(kinds):
         label = "[outv]" if len(images) == 1 else "[v%d]" % i
-        filters.append("[%d:v]scale=720:720:force_original_aspect_ratio=decrease,"
-                       "pad=720:720:(ow-iw)/2:(oh-ih)/2,fps=30,setpts=PTS-STARTPTS%s" % (i, label))
+        pad = "tpad=stop_mode=clone:stop_duration=%.2f," % per_dur if is_video else ""
+        filters.append("[%d:v]%sscale=720:720:force_original_aspect_ratio=decrease,"
+                       "pad=720:720:(ow-iw)/2:(oh-ih)/2,fps=30,%ssetpts=PTS-STARTPTS%s"
+                       % (i, pad, "", label))
     if len(images) > 1:
         concat_in = "".join("[v%d]" % i for i in range(len(images)))
         filters.append("%sconcat=n=%d:v=1:a=0[outv]" % (concat_in, len(images)))
@@ -2828,11 +2854,12 @@ def process_slideshow(chat_id, photos, text, business=None):
         return
     tmp = tempfile.mkdtemp(prefix="slideshow_")
     try:
-        paths = []
+        paths, kinds = [], []
         for i, media in enumerate(photos[:10]):
-            p = download_telegram_media(media, tmp, "img%d.jpg" % i)
+            p = download_telegram_media(media, tmp, "in%d.bin" % i)
             if p:
                 paths.append(p)
+                kinds.append(media_is_video(media))
         if not paths:
             fail("🎬 Не смог скачать фото.")
             return
@@ -2847,7 +2874,7 @@ def process_slideshow(chat_id, photos, text, business=None):
             total = 3.0 * len(paths)
         per_dur = max(0.5, total / len(paths))
         outp = os.path.join(tmp, "slideshow.mp4")
-        proc = subprocess.run(slideshow_args(exe, paths, audio_path, outp, per_dur),
+        proc = subprocess.run(slideshow_args(exe, paths, audio_path, outp, per_dur, kinds),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
         if proc.returncode != 0 or not os.path.exists(outp):
             print("[slideshow] ffmpeg:", proc.stderr.decode(errors="ignore")[-500:])
@@ -2880,7 +2907,7 @@ def pending_slideshow_fresh(chat_id):
 
 def start_slideshow_command(chat_id, msg, text_arg, business=None):
     text_arg = (text_arg or "").strip() or None
-    media = find_media(msg, chat_id, want_photo=True)
+    media = find_media(msg, chat_id, want_photo=True) or shakal_media(msg, chat_id)
     if media and text_arg:  # one photo + narration in a single command
         pending_slideshow.pop(chat_id, None)
         threading.Thread(target=process_slideshow, args=(chat_id, [media], text_arg, business),
@@ -2898,7 +2925,7 @@ def start_slideshow_command(chat_id, msg, text_arg, business=None):
 
 def take_slideshow_photo(chat_id, msg, text, business=None):
     item = pending_slideshow_fresh(chat_id)
-    media = attached_photo(msg)
+    media = attached_slideshow_media(msg)
     if not item or not media:
         return False
     if all(p.get("file_id") != media.get("file_id") for p in item["photos"]):
