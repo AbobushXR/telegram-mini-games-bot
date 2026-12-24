@@ -477,6 +477,25 @@ def test_shakal():
     assert widths == sorted(widths, reverse=True)
     f = bot.shakal_filter(5)
     assert "flags=neighbor" in f and "noise=" in f and "fps=5" in f
+    # multipart body must use the real boundary for the file part (regression test)
+    import urllib.request as _ur2
+    captured = {}
+    with tempfile.NamedTemporaryFile("wb", suffix=".mp4", delete=False) as tf:
+        tf.write(b"fakevideo")
+        fake_path = tf.name
+
+    def _fake_urlopen(req, timeout=0):
+        captured["data"] = req.data
+        raise RuntimeError("stop")
+
+    orig_urlopen = _ur2.urlopen
+    _ur2.urlopen = _fake_urlopen
+    try:
+        bot.send_video_file(1, fake_path, "test")
+    finally:
+        _ur2.urlopen = orig_urlopen
+    assert b"--%s" not in captured["data"]          # boundary must be substituted
+    assert b'name="video"' in captured["data"] and b"fakevideo" in captured["data"]
     msg = {"reply_to_message": {"video": {"file_id": "abc", "file_size": 1000}}}
     assert bot.replied_video(msg)["file_id"] == "abc"
     assert bot.replied_video({"reply_to_message": {"text": "hi"}}) is None

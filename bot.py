@@ -1939,8 +1939,9 @@ def send_video_file(chat_id, path, caption, business=None):
                       % (boundary, k, v)).encode())
     with open(path, "rb") as f:
         data = f.read()
-    parts.append(("--%s\r\nContent-Disposition: form-data; name=\"video\"; "
-                  "filename=\"shakal.mp4\"\r\nContent-Type: video/mp4\r\n\r\n").encode() + data + b"\r\n")
+    file_header = ("--%s\r\nContent-Disposition: form-data; name=\"video\"; "
+                   "filename=\"shakal.mp4\"\r\nContent-Type: video/mp4\r\n\r\n" % boundary).encode()
+    parts.append(file_header + data + b"\r\n")
     parts.append(("--%s--\r\n" % boundary).encode())
     req = urllib.request.Request(API + "sendVideo", data=b"".join(parts), method="POST",
                                  headers={"Content-Type": "multipart/form-data; boundary=" + boundary})
