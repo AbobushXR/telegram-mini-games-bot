@@ -609,6 +609,24 @@ def test_shakal():
             assert any("30%" in e or "35%" in e for e in edits) and any("80%" in e for e in edits)
 
 
+def test_tts():
+    assert bot.tts_voice_for("voice") == "ru-RU-SvetlanaNeural"
+    assert bot.tts_voice_for("voice_m") == "ru-RU-DmitryNeural"
+    assert "voice" in bot.VOICE_COMMANDS and "voice" in bot.EFFECT_COMMANDS
+    # /voice with no text asks for text; with text it starts generation
+    bot.handle_tool_command("voice", "", "/voice", {"chat": {"id": 1}}, 1, 1, "Ann", True)
+    calls = []
+    orig = bot.process_voice
+    bot.process_voice = lambda *a, **k: calls.append(a) or True
+    try:
+        bot.handle_tool_command("voice_m", "привет", "/voice_m привет",
+                                {"chat": {"id": 1}}, 1, 1, "Ann", True)
+        time.sleep(0.3)
+    finally:
+        bot.process_voice = orig
+    assert calls and calls[0][1] == "привет" and calls[0][2] == "ru-RU-DmitryNeural"
+
+
 def test_secretary_instruction():
     bot.BOT_USERNAME = "MySuperGame2026_bot"
     t = bot.secretary_text()
@@ -782,6 +800,7 @@ if __name__ == "__main__":
     test_clear_chat(); print("clear chat OK")
     test_connect_group(); print("connect to group OK")
     test_secretary_instruction(); print("secretary instruction OK")
+    test_tts(); print("text-to-speech OK")
     test_whatsapp(); print("whatsapp adapter OK")
     test_effect_command_deleted(); print("effect command cleanup OK")
     test_antimute_and_animations(); print("antimute + animations OK")

@@ -11,6 +11,7 @@ Run:  BOT_TOKEN=xxxx python3 bot.py   (see README.md for hosting)
 """
 
 import ast
+import asyncio
 import base64
 import hashlib
 import html
@@ -1507,6 +1508,7 @@ def effects_keyboard():
         [btn("🚀 Ракета", "fx:rocket"), btn("⏳ Спиннер", "fx:spinner")],
         [btn("✨ Анимация", "fxp:anim"), btn("🖨 Печать", "fxp:type"), btn("💥 Взлом", "fxp:hack")],
         [btn("🌈 Радуга", "fxp:rainbow"), btn("🎰 Рулетка", "fxp:roulette"), btn("💣 Бум", "fxp:selfdestruct")],
+        [btn("🔊 Озвучить текст", "fxp:voice")],
         [btn("◀️ В меню", "menu")],
     ])
 
@@ -1523,6 +1525,7 @@ def fun_keyboard():
 def tools_keyboard():
     return kb([
         [btn("ℹ️ Мой ID", "tool:id"), btn("🏓 Пинг", "tool:ping"), btn("⏱ Аптайм", "tool:uptime")],
+        [btn("🔊 Озвучить текст", "fxp:voice")],
         [btn("🧹 Антиспам вкл/выкл", "tool:antispam"), btn("🤬 Мат вкл/выкл", "tool:mat")],
         [btn("🧹 Очистить чат", "tool:clear")],
         [btn("🤖 Подключить в переписках", "tool:secretary")],
@@ -1550,6 +1553,7 @@ TOOLS_TEXT = (
     "<code>/slow 10</code> / <code>/slow off</code> — медленный режим группы\n\n"
     "<b>✨ Эффекты:</b>\n"
     "<code>/anim текст</code> — анимированный текст\n"
+    "<code>/voice текст</code> — озвучить текст (голос бота)\n"
     "<code>/shakal</code> — «шакал» для видео: пришли видео и выбери уровень кнопкой\n"
     "<code>/hack текст</code> — «взлом»: символы превращаются в текст\n"
     "<code>/magic текст</code> — магия из сердца\n"
@@ -1933,10 +1937,16 @@ def encode_shakal(exe, inp, outp, level, simple=False):
     return os.path.exists(outp) and os.path.getsize(outp) > 0
 
 
-def send_video_file(chat_id, path, caption, business=None):
-    boundary = "----shakal" + uuid.uuid4().hex
+def send_media_file(chat_id, path, field, caption="", business=None,
+                    mime="video/mp4", filename="file.mp4", title=None):
+    """Multipart upload for sendVideo/sendAudio."""
+    boundary = "----bot" + uuid.uuid4().hex
     parts = []
-    fields = {"chat_id": str(chat_id), "caption": caption}
+    fields = {"chat_id": str(chat_id)}
+    if caption:
+        fields["caption"] = caption
+    if title:
+        fields["title"] = title
     if business:
         fields["business_connection_id"] = business
     for k, v in fields.items():
@@ -1944,29 +1954,99 @@ def send_video_file(chat_id, path, caption, business=None):
                       % (boundary, k, v)).encode())
     with open(path, "rb") as f:
         data = f.read()
-    file_header = ("--%s\r\nContent-Disposition: form-data; name=\"video\"; "
-                   "filename=\"shakal.mp4\"\r\nContent-Type: video/mp4\r\n\r\n" % boundary).encode()
+    file_header = ("--%s\r\nContent-Disposition: form-data; name=\"%s\"; "
+                   "filename=\"%s\"\r\nContent-Type: %s\r\n\r\n"
+                   % (boundary, field, filename, mime)).encode()
     parts.append(file_header + data + b"\r\n")
     parts.append(("--%s--\r\n" % boundary).encode())
-    req = urllib.request.Request(API + "sendVideo", data=b"".join(parts), method="POST",
+    method = "sendVideo" if field == "video" else "sendAudio"
+    req = urllib.request.Request(API + method, data=b"".join(parts), method="POST",
                                  headers={"Content-Type": "multipart/form-data; boundary=" + boundary})
     try:
         with urllib.request.urlopen(req, timeout=180) as r:
             body = r.read().decode(errors="ignore")
             ok = r.status == 200 and '"ok":true' in body.replace(" ", "")
             if not ok:
-                print("[shakal] sendVideo rejected:", body[:400])
+                print("[media] %s rejected: %s" % (method, body[:400]))
             return ok
     except urllib.error.HTTPError as e:
         try:
             detail = e.read().decode(errors="ignore")
         except Exception:
             detail = ""
-        print("[shakal] sendVideo HTTP %s: %s" % (e.code, detail[:400]))
+        print("[media] %s HTTP %s: %s" % (method, e.code, detail[:400]))
         return False
     except Exception as e:
-        print("[shakal] sendVideo:", e)
+        print("[media] %s:" % method, e)
         return False
+
+
+def send_video_file(chat_id, path, caption, business=None):
+    return send_media_file(chat_id, path, "video", caption=caption, business=business,
+                           mime="video/mp4", filename="shakal.mp4")
+
+
+def send_audio_file(chat_id, path, title="", business=None):
+    return send_media_file(chat_id, path, "audio", business=business,
+                           mime="audio/mpeg", filename="voice.mp3", title=title or None)
+
+
+VOICE_COMMANDS = ("voice", "tts", "ozvuchka", "voice_m", "voice_f", "voicem", "voicef")
+
+
+def tts_voice_for(cmd):
+    return "ru-RU-DmitryNeural" if cmd in ("voice_m", "voicem") else "ru-RU-SvetlanaNeural"
+
+
+async def _edge_save(text, voice, path):
+    import edge_tts
+    await edge_tts.Communicate(text, voice).save(path)
+
+
+def make_tts_audio(text, path, voice):
+    """Edge TTS (neural Russian voices), gTTS as fallback."""
+    try:
+        asyncio.run(_edge_save(text, voice, path))
+        if os.path.exists(path) and os.path.getsize(path) > 0:
+            return True
+    except Exception as e:
+        print("[tts] edge-tts failed:", e)
+    try:
+        from gtts import gTTS
+        gTTS(text=text, lang="ru").save(path)
+        return os.path.exists(path) and os.path.getsize(path) > 0
+    except Exception as e:
+        print("[tts] gTTS failed:", e)
+        return False
+
+
+def process_voice(chat_id, text, voice="ru-RU-SvetlanaNeural", business=None):
+    status = send_message(chat_id, "🔊 Озвучиваю текст…", business=business)
+    tmp = tempfile.mkdtemp(prefix="tts_")
+    path = os.path.join(tmp, "voice.mp3")
+    try:
+        if not make_tts_audio(text, path, voice):
+            if status and status.get("message_id"):
+                edit_message(chat_id, status["message_id"],
+                             "🔊 Не смог озвучить текст.", business=business)
+            else:
+                send_message(chat_id, "🔊 Не смог озвучить текст.", business=business)
+            return
+        if send_audio_file(chat_id, path, title=text[:40], business=business):
+            if status and status.get("message_id"):
+                if business:
+                    api_call("deleteBusinessMessages",
+                             {"business_connection_id": business,
+                              "message_ids": [status["message_id"]]})
+                else:
+                    delete_message(chat_id, status["message_id"])
+        else:
+            send_message(chat_id, "🔊 Не смог отправить аудио.", business=business)
+    except Exception as e:
+        print("[tts]", e)
+        send_message(chat_id, "🔊 Ошибка озвучки.", business=business)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def process_shakal(chat_id, media, level, business=None):
@@ -2273,7 +2353,8 @@ TEXT_EFFECTS = ("hack", "magic", "loading", "wave", "spoiler", "magnet",
                 "roulette", "weather", "glitch", "typo", "selfdestruct", "walk", "3dwalk",
                 "backrooms", "pacmanfx")
 # commands whose own message is removed afterwards, leaving only the animation
-EFFECT_COMMANDS = set(TEXT_EFFECTS) | set(ANIMATIONS) | {"anim", "type", "typing", "rainbow", "shakal"}
+EFFECT_COMMANDS = (set(TEXT_EFFECTS) | set(ANIMATIONS)
+                   | {"anim", "type", "typing", "rainbow", "shakal"} | set(VOICE_COMMANDS))
 
 
 def text_effect(cmd, content):
@@ -2331,6 +2412,10 @@ def take_pending_effect(chat_id, uid):
 
 def run_effect(chat_id, cmd, content, business=None):
     """Run any text effect by name (used by commands, buttons and pending text)."""
+    if cmd in VOICE_COMMANDS:
+        threading.Thread(target=process_voice, args=(chat_id, content, tts_voice_for(cmd), business),
+                         daemon=True).start()
+        return
     if cmd == "anim":
         threading.Thread(target=play_animation, args=(chat_id, content, business), daemon=True).start()
         return
@@ -2713,6 +2798,15 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
                 send_message(chat_id, ("🐢 Медленный режим: %d сек" % secs) if secs else "🐇 Медленный режим выключен")
             else:
                 send_message(chat_id, "Не вышло: нужны права админа.")
+        return True
+    if cmd in VOICE_COMMANDS:
+        content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        if not content:
+            send_message(chat_id, "Напиши так: <code>/voice Привет мир</code> "
+                                  "(мужской голос: <code>/voice_m текст</code>)")
+        else:
+            threading.Thread(target=process_voice,
+                             args=(chat_id, content[:800], tts_voice_for(cmd)), daemon=True).start()
         return True
     if cmd == "shakal":
         start_shakal_command(chat_id, msg, arg)
@@ -3831,6 +3925,17 @@ def handle_business_message(msg):
             muted.pop((chat_id, target), None)
             save_muted()
             send_message(chat_id, "🔊 Мут снят.", business=conn)
+        return
+    if cmd in VOICE_COMMANDS:  # read text aloud in automation chats too
+        api_call("deleteBusinessMessages",
+                 {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
+        content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        if not content:
+            send_message(chat_id, "Напиши так: <code>/voice Привет мир</code>", business=conn)
+        else:
+            threading.Thread(target=process_voice,
+                             args=(chat_id, content[:800], tts_voice_for(cmd), conn),
+                             daemon=True).start()
         return
     if cmd == "shakal":  # interactive: /shakal -> send video -> pick level buttons
         if not message_media(msg):  # a caption command would delete the source video
