@@ -2033,6 +2033,7 @@ def effects_keyboard():
          btn("🧊 3D-текст", "fxp:3dtext")],
         [btn("⛏️ Шрифт Майнкрафт", "fxp:mcfont")],
         [btn("🦧 Шакал видео", "shakalmenu"), btn("🔉 Шакал аудио", "audiomenu")],
+        [btn("☢️ Ядерка", "fx:nuke")],
         [btn("🎬 Видео из фото с озвучкой", "slideshowmenu")],
         [btn("🤖 Сгенерировать видео", "aivideomenu"), btn("🖼 Оживить фото", "animatemenu")],
         [btn("◀️ В меню", "menu")],
@@ -4343,8 +4344,27 @@ def spinner_frames():
     return ["%s Загрузка..." % c for c in spin] + ["✅ Готово!"]
 
 
+def nuke_frames():
+    """Fake nuclear strike: countdown, mushroom cloud, BOOM (purely cosmetic)."""
+    frames = ["☢️ ЯДЕРНЫЙ УДАР\n🚨 3...", "🚨 2...", "🚨 1..."]
+    cloud = [
+        "      ☁️      ",
+        "     ☁️☁️☁️     ",
+        "    ☁️🔥☁️☁️    ",
+        "   ☁️🔥🔥🔥☁️   ",
+        "    ☁️🔥🔥☁️    ",
+        "     ☁️🔥☁️     ",
+        "      ☁️      ",
+    ]
+    for i in range(1, len(cloud) + 1):
+        frames.append("💥\n" + "\n".join(cloud[:i]))
+    frames.append("🌊" * 3 + "\n" + "\n".join(cloud) + "\n" + "🌊" * 3)
+    frames.append("💥 БУМ! 💥\n☢️ Телефон цел — это просто анимация 😄")
+    return frames
+
+
 ANIMATIONS = {"heart": heart_frames, "fire": fire_frames, "matrix": matrix_frames,
-              "rocket": rocket_frames, "spinner": spinner_frames}
+              "rocket": rocket_frames, "spinner": spinner_frames, "nuke": nuke_frames}
 
 GLITCH_CHARS = "#$@%&*!?<>01"
 

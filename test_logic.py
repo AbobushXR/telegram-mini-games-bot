@@ -1121,6 +1121,13 @@ def test_geo_chat_and_unmute_button():
     assert (5, 9) not in bot.muted
 
 
+def test_nuke_animation():
+    frames = bot.nuke_frames()
+    assert frames[0].startswith("☢️") and "БУМ" in frames[-1]
+    assert any("☁️" in f for f in frames)
+    assert bot.ANIMATIONS["nuke"] is bot.nuke_frames
+
+
 def test_secretary_instruction():
     bot.BOT_USERNAME = "MySuperGame2026_bot"
     t = bot.secretary_text()
@@ -1294,6 +1301,7 @@ if __name__ == "__main__":
     test_clear_chat(); print("clear chat OK")
     test_connect_group(); print("connect to group OK")
     test_secretary_instruction(); print("secretary instruction OK")
+    test_nuke_animation(); print("nuke OK")
     test_geo360_page(); print("geo360 page OK")
     test_geo_chat_and_unmute_button(); print("geo chat + unmute button OK")
     test_spy_quest_convert(); print("spyfall + quest + convert OK")
