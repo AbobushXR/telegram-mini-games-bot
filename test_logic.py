@@ -1001,6 +1001,13 @@ def test_ai_video_and_animate():
     bot.pending_prompts.clear()
 
 
+def test_blocktext():
+    out = bot.blocktext_render("ПРИВЕТ")
+    assert "█" in out and len(out.splitlines()) == 5  # 5 glyph rows inside <pre>
+    assert bot.text_effect("enchant", "Привет")[0][-1].endswith("✨")
+    assert bot.text_effect("3dtext", "Привет")[0][-1] == "Привет"
+
+
 def test_secretary_instruction():
     bot.BOT_USERNAME = "MySuperGame2026_bot"
     t = bot.secretary_text()
@@ -1174,6 +1181,7 @@ if __name__ == "__main__":
     test_clear_chat(); print("clear chat OK")
     test_connect_group(); print("connect to group OK")
     test_secretary_instruction(); print("secretary instruction OK")
+    test_blocktext(); print("blocktext OK")
     test_ai_video_and_animate(); print("ai video + animate OK")
     test_slideshow(); print("slideshow OK")
     test_photo_media(); print("photo media OK")

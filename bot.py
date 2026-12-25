@@ -795,10 +795,12 @@ def render_maze3d(sess):
                           (p["emoji"], html.escape(p["name"]), p["letter"],
                            d if d < 10 ** 9 else "?", p["score"],
                            "🔑" if p.get("has_key") else "", hearts))
-    return ("<b>👁 3D Лабиринт</b>  ⏱ %.0f c\nВид от %s %s:\n<pre>%s</pre>\n"
-            "<b>Мини-карта</b> (ты — стрелка):\n<pre>%s</pre>\nОсталось: %s\n%s" %
-            (elapsed, viewer["emoji"], html.escape(viewer["name"]),
-             html.escape(view), html.escape(minimap), leftovers, "\n".join(rank_lines)))
+    return ("<b>👁 3D Лабиринт</b>  ⏱ %.0f c\n"
+            "<b>Мини-карта</b> (ты — стрелка):\n<pre>%s</pre>\n"
+            "Вид от %s %s:\n<pre>%s</pre>\nОсталось: %s\n%s" %
+            (elapsed, html.escape(minimap),
+             viewer["emoji"], html.escape(viewer["name"]),
+             html.escape(view), leftovers, "\n".join(rank_lines)))
 
 
 # ---------------------------------------------------------------- SNAIL
@@ -1928,6 +1930,8 @@ def effects_keyboard():
         [btn("✨ Анимация", "fxp:anim"), btn("🖨 Печать", "fxp:type"), btn("💥 Взлом", "fxp:hack")],
         [btn("🌈 Радуга", "fxp:rainbow"), btn("🎰 Рулетка", "fxp:roulette"), btn("💣 Бум", "fxp:selfdestruct")],
         [btn("🔊 Озвучить текст", "fxp:voice"), btn("🎤 Своим голосом", "myvoicemenu")],
+        [btn("🧱 Блочный текст", "fxp:blocktext"), btn("✨ Зачарованный", "fxp:enchant"),
+         btn("🧊 3D-текст", "fxp:3dtext")],
         [btn("🦧 Шакал видео", "shakalmenu"), btn("🔉 Шакал аудио", "audiomenu")],
         [btn("🎬 Видео из фото с озвучкой", "slideshowmenu")],
         [btn("🤖 Сгенерировать видео", "aivideomenu"), btn("🖼 Оживить фото", "animatemenu")],
@@ -4143,11 +4147,74 @@ def backrooms_frames(text):
 
 TEXT_EFFECTS = ("hack", "magic", "loading", "wave", "spoiler", "magnet",
                 "roulette", "weather", "glitch", "typo", "selfdestruct", "walk", "3dwalk",
-                "backrooms", "pacmanfx")
+                "backrooms", "pacmanfx", "enchant", "3dtext")
 # commands whose own message is removed afterwards, leaving only the animation
 EFFECT_COMMANDS = (set(TEXT_EFFECTS) | set(ANIMATIONS)
                    | {"anim", "type", "typing", "rainbow", "shakal", "myvoice"}
                    | set(VOICE_COMMANDS) | set(CHAR_VOICE_CMDS))
+
+
+PIXEL_FONT = {
+    "А": ".##./#..#/####/#..#/#..#", "Б": "###./#..#/###./#.../###.",
+    "В": "###./#..#/###./#..#/###.", "Г": "####/#.../#.../#.../#...",
+    "Д": ".##./#..#/#..#/####/.##.", "Е": "####/#.../###./#.../####",
+    "Ж": "#..#/#..#/.##./#..#/#..#", "З": "###./#..#/.##./#..#/###.",
+    "И": "#..#/#..#/##.#/#.##/#..#", "К": "#..#/#..#/###./#..#/#..#",
+    "Л": "#.../#.../#.../#.../####", "М": "#..#/####/####/#..#/#..#",
+    "Н": "#..#/#..#/####/#..#/#..#", "О": ".##./#..#/#..#/#..#/.##.",
+    "П": "####/#..#/#..#/#..#/#..#", "Р": "###./#..#/###./#..#/#...",
+    "С": ".###/#.../#.../#.../.###", "Т": ".##./####/.##./.##./.##.",
+    "У": "#..#/#..#/#..#/.###/..#.", "Ф": ".##./#..#/.##./#..#/.##.",
+    "Х": "#..#/#..#/.##./#..#/#..#", "Ц": "#..#/#..#/#..#/#..#/.##.",
+    "Ч": "#..#/#..#/####/..##/..##", "Ш": "#..#/#..#/#..#/####/#..#",
+    "Щ": "#..#/#..#/#..#/####/..##", "Ъ": "###./#..#/###./#.../###.",
+    "Ы": "#..#/#..#/###./#..#/###.", "Ь": "####/#.../####/#.../####",
+    "Э": ".###/#.../###./#.../.###", "Ю": "#..#/#..#/#..#/####/..#.",
+    "Я": ".##./#..#/.##./..#./..#.",
+    "0": ".##./#..#/#..#/#..#/.##.", "1": "..#./.##./..#./..#./.###",
+    "2": "###./...#/..#./.#../####", "3": "###./...#/.##./...#/###.",
+    "4": "#..#/#..#/####/..#./..#.", "5": "####/#.../###./...#/###.",
+    "6": ".##./#.../###./#..#/.##.", "7": "####/...#./..#./.#../.#..",
+    "8": ".##./#..#/.##./#..#/.##.", "9": ".##./#..#/.###/...#/.##.",
+}
+PIXEL_LATIN = {"A": "А", "B": "В", "C": "С", "D": "Д", "E": "Е", "F": "Ф", "G": "Г",
+               "H": "Н", "I": "І", "J": "Й", "K": "К", "L": "Л", "M": "М", "N": "Н",
+               "O": "О", "P": "Р", "Q": "К", "R": "Р", "S": "С", "T": "Т", "U": "У",
+               "V": "В", "W": "В", "X": "Х", "Y": "У", "Z": "З"}
+
+
+def blocktext_render(text):
+    """Big Minecraft-style block letters (5 rows), wrapped at 10 glyphs."""
+    text = (text or "").upper().replace("Ё", "Е")[:60]
+    glyphs = []
+    for ch in text:
+        g = PIXEL_FONT.get(ch)
+        if g is None and ch in PIXEL_LATIN:
+            g = PIXEL_FONT.get(PIXEL_LATIN[ch])
+        if g is None:
+            g = "    /    /    /    /    " if ch == " " else "####/#..#/####/#..#/####"
+        glyphs.append(g.split("/"))
+    lines = []
+    for i in range(0, len(glyphs), 10):
+        chunk = glyphs[i:i + 10]
+        for r in range(5):
+            lines.append(" ".join(g[r] for g in chunk).replace("#", "█").replace(".", " ").rstrip())
+        lines.append("")
+    return "<pre>%s</pre>" % html.escape("\n".join(lines).rstrip())
+
+
+def text3d_frames(text):
+    frames = []
+    for k in range(5):
+        frames.append(" " * k + "░" * len(text) + "\n" + " " * (k // 2) + html.escape(text))
+    frames.append(html.escape(text))
+    return frames
+
+
+def enchant_frames(text):
+    frames = ["✨ " + f + " ✨" for f in hack_frames(text)]
+    frames.append("✨ " + html.escape(text) + " ✨")
+    return frames
 
 
 def text_effect(cmd, content):
@@ -4158,7 +4225,8 @@ def text_effect(cmd, content):
              "pacmanfx": (pacman_frames, 0.5), "roulette": (roulette_frames, 0.4),
              "weather": (weather_frames, 0.8), "glitch": (glitch_frames, 0.5),
              "typo": (typo_frames, 0.4), "walk": (walk_frames, 0.4),
-             "3dwalk": (walk_frames, 0.4), "backrooms": (backrooms_frames, 0.5)}
+             "3dwalk": (walk_frames, 0.4), "backrooms": (backrooms_frames, 0.5),
+             "enchant": (enchant_frames, 0.5), "3dtext": (text3d_frames, 0.5)}
     if cmd == "selfdestruct":
         return selfdestruct_frames(content), 1.0, True
     if cmd in table:
@@ -4205,6 +4273,9 @@ def take_pending_effect(chat_id, uid):
 
 def run_effect(chat_id, cmd, content, business=None):
     """Run any text effect by name (used by commands, buttons and pending text)."""
+    if cmd in ("blocktext", "pixeltext", "mcblock"):
+        send_message(chat_id, blocktext_render(content), business=business)
+        return
     if cmd in CHAR_VOICE_CMDS:
         threading.Thread(target=process_voice,
                          args=(chat_id, content, "ru-RU-DmitryNeural", business),
@@ -4365,6 +4436,10 @@ def fun_command(cmd, arg, text):
         half = (len(names) + 1) // 2
         return "🎲 Команда 1: %s\nКоманда 2: %s" % (
             html.escape(", ".join(names[:half])), html.escape(", ".join(names[half:]) or "—"))
+    if cmd in ("blocktext", "pixeltext", "mcblock"):
+        if not rest:
+            return "Напиши: <code>/blocktext Привет</code>"
+        return blocktext_render(rest)
     if cmd == "truth":
         return "🤫 Правда: " + random.choice(TRUTHS)
     if cmd == "dare":
