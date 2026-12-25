@@ -78,6 +78,7 @@ mat_warned = {}           # (chat_id, user_id) -> ts of last warning
 antimute = {}             # chat_id -> set(user_ids) that get auto-unmuted
 shield_disabled = set()   # business chat_ids where the owner shield is turned off
 shield_muted = set()      # hard supermutes (shield/nuke): restore-mode must not spare them
+banned = {}               # key -> until ts (0 = forever); groups + automation chats
 autoantimute_disabled = set()  # chat_ids where automatic owner anti-mute is off
 smerte_chats = set()      # chat_ids where ☠️ С.М.Е.Р.Т. (absolute owner protection) is on
 lockdown_state = {}       # chat_id -> until timestamp (chat closed: only admins can write)
@@ -179,25 +180,76 @@ MUTED_PATH = os.environ.get("MUTED_PATH", os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "muted.json"))
 
 
-def load_muted():
+BANNED_PATH = os.environ.get("BANNED_PATH", os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "banned.json"))
+
+
+def _load_state(path, store, keep_forever=False, skip_user=None):
+    """Load a {key: until-ts} store. Keys are (chat_id, user_id) for groups /
+    private chats or ('biz', user_id) for chat-automation conversations."""
     try:
-        with open(MUTED_PATH, encoding="utf-8") as f:
-            d = json.load(f)
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
         now = time.time()
-        for k, until in d.items():
-            chat, user = k.split(":")
-            if until > now:
-                muted[(int(chat), int(user))] = until
+        if isinstance(data, dict):  # legacy {"chat:user": until}
+            pairs = [(k.split(":"), until) for k, until in data.items()]
+        else:
+            pairs = [(list(k), until) for k, until in data]
+        for parts, until in pairs:
+            if len(parts) != 2:
+                continue
+            key = ("biz", int(parts[1])) if str(parts[0]) == "biz" else (int(parts[0]), int(parts[1]))
+            if skip_user is not None and key[1] == skip_user:
+                continue  # the owner is never muted or banned
+            if until and until <= now:
+                continue
+            if not until and not keep_forever:
+                continue
+            store[key] = until
     except Exception:
         pass
 
 
-def save_muted():
+def _save_state(path, store):
     try:
-        with open(MUTED_PATH, "w", encoding="utf-8") as f:
-            json.dump({"%s:%s" % k: v for k, v in muted.items()}, f)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump([[list(k), v] for k, v in store.items()], f)
     except Exception as e:
-        print("[muted]", e)
+        print("[state]", e)
+
+
+def load_muted():
+    _load_state(MUTED_PATH, muted, skip_user=DEV_ID)
+
+
+def save_muted():
+    _save_state(MUTED_PATH, muted)
+
+
+def load_banned():
+    _load_state(BANNED_PATH, banned, keep_forever=True, skip_user=DEV_ID)
+
+
+def save_banned():
+    _save_state(BANNED_PATH, banned)
+
+
+def _mkey(chat_id, user_id, business=None):
+    """Key for mutes/bans. Business (automation) chats are keyed by the
+    contact's user id, NOT chat_id: so deleting/restarting the chat cannot
+    reset a mute, and it never collides with the bot's own private chat."""
+    if business:
+        return ("biz", user_id)
+    return (chat_id, user_id)
+
+
+def _ban_until(arg):
+    """(until_ts, label) for /ban: empty / 'навсегда' -> forever (0)."""
+    raw = (arg or "").strip().lower()
+    if not raw or raw in ("навсегда", "вечно", "forever", "0", "off", "выкл"):
+        return 0, "навсегда"
+    mins = parse_duration(raw, default=1440, hi=MAX_MUTE_MIN)
+    return int(time.time()) + mins * 60, "на " + format_duration(mins)
 
 
 def touch_stats(uid=None, game=False):
@@ -296,10 +348,13 @@ def erase_user_data(uid):
     recent_photo.pop(uid, None)
     recent_audio.pop(uid, None)
     pending_shakal.pop(uid, None)
-    for store in (muted, warns, guess_state):
+    for store in (muted, banned, warns, guess_state):
         for key in [k for k in store if k[1] == uid]:
             store.pop(key, None)
+    for key in [k for k in shield_muted if k[1] == uid]:
+        shield_muted.discard(key)
     save_muted()
+    save_banned()
     for key in [k for k in pending_effects if k[1] == uid]:
         pending_effects.pop(key, None)
     pending_audio.pop(uid, None)      # keyed by chat_id (== uid in private chats)
@@ -2017,7 +2072,9 @@ ALL_COMMANDS_TEXT = (
     "<b>🛠 Инструменты (в группе, где бот админ):</b>\n"
     "/mute 10 или /mute — мут + удаление сообщений\n"
     "/supermute — мут на сутки\n"
-    "/unmute /ban /unban 12345678 /kick /muted\n"
+    "/ban — 🚫 забанить ответом на сообщение: навсегда или на время (/ban 2ч, /ban 1д, /бан)\n"
+    "/unban — разбанить ответом на сообщение или /unban 12345678 (в переписках тоже работает)\n"
+    "/unmute /kick /muted\n"
     "/punish — панель наказаний кнопками (мут 10 мин/1 час/1 день, чёрная дыра, ядерка, кик, размутить)\n"
     "/del /pin /unpin\n"
     "/antispam on|off — автоудаление спама\n"
@@ -2193,7 +2250,9 @@ TOOLS_TEXT = (
     "<code>/lockdown 10</code> / <code>/unlock</code> (или /muteall) — 🔒 закрыть чат: писать смогут только админы, автооткрытие через N мин\n"
     "<code>/mutelog 10</code> — 📜 журнал модерации: кто кого мутил, ядерки, отражения\n"
     "⏱ Длительности везде: <code>10</code> (мин), <code>30с</code>, <code>30м</code>, <code>2ч</code>, <code>1ч30м</code>, <code>1д</code>, <code>1н</code> — в /mute, /supermute, /nuke, /blackhole\n"
-    "<code>/ban</code> / <code>/unban 123456789</code> / <code>/kick</code> — кик из группы\n"
+    "<code>/ban</code> — 🚫 забанить ответом: навсегда (<code>/ban</code>) или на время (<code>/ban 2ч</code>, <code>/ban 1д</code>); в переписках бан <b>удаляет все сообщения</b> нарушителя\n"
+    "<code>/unban</code> — разбанить ответом на сообщение или <code>/unban 123456789</code> (в переписках тоже)\n"
+    "<code>/kick</code> — кик из группы\n"
     "<code>/punish</code> — 👊 панель наказаний кнопками: мут 10 мин / 1 час / 1 день, чёрная дыра, ядерка, кик, размутить (ответь на сообщение)\n"
     "<code>/del</code> — удалить сообщение\n"
     "<code>/pin</code> / <code>/unpin</code>\n\n"
@@ -4914,14 +4973,20 @@ def play_frames(chat_id, frames, delay=0.8, business=None, final_delete=False):
 
 def apply_supermute(chat_id, target_id, target_name, mins=10, business=None):
     """Super-mute after a nuke: Telegram restriction in groups + auto-delete list."""
+    protected = business_owner(business) if business else DEV_ID
+    if protected is not None and target_id == protected:
+        # the owner can never be supermuted (not by others, not by himself)
+        send_message(chat_id, "🛡 Владельца замутить нельзя.", business=business)
+        return False
     if chat_id < 0 and not business:
         member = api_call("getChatMember", {"chat_id": chat_id, "user_id": target_id})
         if member and member.get("status") in ("administrator", "creator"):
             send_message(chat_id, "🛡 Админа ядеркой не замутить.", business=business)
             return False
+    key = _mkey(chat_id, target_id, business)
     until = int(time.time()) + max(1, int(mins)) * 60
-    muted[(chat_id, target_id)] = until
-    shield_muted.add((chat_id, target_id))  # nuke supermute sticks even in restore mode
+    muted[key] = until
+    shield_muted.add(key)  # nuke supermute sticks even in restore mode
     save_muted()
     log_mod(chat_id, "🤐 Супермут: %s на %s" % (target_name, format_duration(mins)))
     if chat_id < 0 and not business:
@@ -4947,7 +5012,9 @@ def normalize_cmd(raw):
     aliases = {"мут": "mute", "супермут": "supermute", "ядерка": "nuke",
                "дыра": "blackhole", "чёрнаядыра": "blackhole", "чернаядыра": "blackhole",
                "закрыть": "lockdown", "локдаун": "lockdown",
-               "открыть": "unlock", "журнал": "mutelog", "лог": "mutelog"}
+               "открыть": "unlock", "журнал": "mutelog", "лог": "mutelog",
+               "бан": "ban", "забанить": "ban", "разбан": "unban",
+               "разбанить": "unban"}
     return aliases.get(c) or aliases.get(compact) or c
 
 
@@ -4969,8 +5036,9 @@ def activate_smerte(chat_id, protected_id=None, business=None):
     autoantimute_disabled.discard(chat_id)
     restore_mode[chat_id] = True
     if protected is not None:
-        had = muted.pop((chat_id, protected), None)
-        shield_muted.discard((chat_id, protected))
+        key = _mkey(chat_id, protected, business)
+        had = muted.pop(key, None)
+        shield_muted.discard(key)
         if had:
             save_muted()
     send_message(chat_id, SMERTE_ON_TEXT, business=business)
@@ -5191,6 +5259,9 @@ PUNISH_ACTIONS = {
     "m1440": ("mute", 1440, "🤐 Мут 1 день"),
     "hole": ("blackhole", 10080, "🕳 Чёрная дыра (7 дн)"),
     "nuke": ("nuke", 10, "☢️ Ядерка (10 мин)"),
+    "ban": ("ban", 0, "🚫 Бан навсегда"),
+    "ban1440": ("ban", 1440, "🚫 Бан на 1 день"),
+    "unban": ("unban", 0, "🔓 Разбанить"),
     "kick": ("kick", 0, "👢 Кик"),
     "un": ("unmute", 0, "🔊 Размутить"),
 }
@@ -5201,12 +5272,16 @@ def punish_keyboard(target_id, group=True):
              btn("🤐 1 час", "pun:m60:%d" % target_id),
              btn("🤐 1 день", "pun:m1440:%d" % target_id)],
             [btn("🕳 Чёрная дыра", "pun:hole:%d" % target_id),
-             btn("☢️ Ядерка", "pun:nuke:%d" % target_id)]]
+             btn("☢️ Ядерка", "pun:nuke:%d" % target_id)],
+            [btn("🚫 Бан навсегда", "pun:ban:%d" % target_id),
+             btn("🚫 Бан 1 день", "pun:ban1440:%d" % target_id)]]
     if group:
         rows.append([btn("👢 Кик", "pun:kick:%d" % target_id),
+                     btn("🔓 Разбанить", "pun:unban:%d" % target_id),
                      btn("🔊 Размутить", "pun:un:%d" % target_id)])
     else:
-        rows.append([btn("🔊 Размутить", "pun:un:%d" % target_id)])
+        rows.append([btn("🔓 Разбанить", "pun:unban:%d" % target_id),
+                     btn("🔊 Размутить", "pun:un:%d" % target_id)])
     return kb(rows)
 
 
@@ -5246,9 +5321,10 @@ def handle_punish_callback(data, cb_id, chat_id, uid, name, cq):
         return
     tname = punish_target_name(chat_id, target)
     now = int(time.time())
+    mkey = _mkey(chat_id, target, conn)
     if kind == "mute":
         if conn:
-            muted[(chat_id, target)] = now + mins * 60
+            muted[mkey] = now + mins * 60
             save_muted()
             log_mod(chat_id, "🤐 Мут: %s на %s (%s)" % (tname, format_duration(mins), name))
             send_message(chat_id, "🤐 Мут на %s: его сообщения в этом чате будут удаляться." %
@@ -5270,12 +5346,46 @@ def handle_punish_callback(data, cb_id, chat_id, uid, name, cq):
             if not res:
                 answer_callback(cb_id, "Не вышло: нужны права админа", alert=True)
                 return
-            muted[(chat_id, target)] = until
+            muted[mkey] = until
             save_muted()
             log_mod(chat_id, "🤐 Мут: %s на %s (%s)" % (tname, format_duration(mins), name))
             send_message(chat_id, "🤐 %s в муте на %s. Каждое сообщение удаляется." %
                          (html.escape(tname), format_duration(mins)),
                          kb=[[btn("🔊 Снять мут", "unmute:%d" % target)]])
+    elif kind == "ban":
+        until = 0 if not mins else now + mins * 60
+        label = "навсегда" if not until else "на " + format_duration(mins)
+        if conn:
+            banned[mkey] = until
+            save_banned()
+            if muted.pop(mkey, None) is not None:
+                save_muted()
+            shield_muted.discard(mkey)
+            log_mod(chat_id, "🚫 Бан: %s %s (%s)" % (tname, label, name))
+            send_message(chat_id, "🚫 <b>%s</b> забанен %s. Его сообщения удаляются." %
+                         (html.escape(tname), label),
+                         kb=[[btn("🔓 Разбанить", "unban:%d" % target)]], business=conn)
+        else:
+            payload = {"chat_id": chat_id, "user_id": target}
+            if until:
+                payload["until_date"] = until
+            res = api_call("banChatMember", payload)
+            if not res:
+                answer_callback(cb_id, "Не вышло: нужны права админа", alert=True)
+                return
+            banned[(chat_id, target)] = until
+            save_banned()
+            log_mod(chat_id, "🚫 Бан: %s %s (%s)" % (tname, label, name))
+            send_message(chat_id, "🚫 %s забанен %s." % (html.escape(tname), label),
+                         kb=[[btn("🔓 Разбанить", "unban:%d" % target)]])
+    elif kind == "unban":
+        had = banned.pop(mkey, None)
+        save_banned()
+        if not conn and had is not None:
+            api_call("unbanChatMember", {"chat_id": chat_id, "user_id": target})
+        log_mod(chat_id, "🔓 Разбан: %s (%s)" % (tname, name))
+        send_message(chat_id, ("🔓 %s разбанен." % html.escape(tname)) if had is not None
+                     else "Он не в бане.", business=conn)
     elif kind == "nuke":
         threading.Thread(target=play_nuke,
                          args=(chat_id, uid, name, target, tname, mins, conn),
@@ -5297,8 +5407,8 @@ def handle_punish_callback(data, cb_id, chat_id, uid, name, cq):
             answer_callback(cb_id, "Не вышло: нужны права админа", alert=True)
             return
     elif kind == "unmute":
-        muted.pop((chat_id, target), None)
-        shield_muted.discard((chat_id, target))
+        muted.pop(mkey, None)
+        shield_muted.discard(mkey)
         save_muted()
         if not conn:
             api_call("restrictChatMember", {"chat_id": chat_id, "user_id": target,
@@ -5320,7 +5430,7 @@ def shield_reflect(chat_id, attacker_id, attacker_name, kind="mute", mins=10,
     if counter_nuke:
         play_frames(chat_id, nuke_frames(), 0.65, business=business)
     apply_supermute(chat_id, attacker_id, attacker_name, mins=mins, business=business)
-    shield_muted.add((chat_id, attacker_id))
+    shield_muted.add(_mkey(chat_id, attacker_id, business))
     log_mod(chat_id, "🛡 Отражение атаки (%s): %s — супермут на %s" %
             (kind, attacker_name, format_duration(mins)))
 
@@ -5330,27 +5440,40 @@ def play_nuke(chat_id, launcher_id, launcher_name, target_id, target_name,
     """Play the explosion, then automatically super-mute the target.
 
     Shield: nuking the owner (business owner / bot developer) backfires —
-    the launcher gets the supermute instead."""
+    the launcher gets the supermute instead. The owner can never be muted,
+    even by his own nuke (e.g. a reply to an already-deleted message)."""
     play_frames(chat_id, nuke_frames(), 0.65, business=business)
-    protected = business_owner(business) if business else DEV_ID
-    if protected is not None and target_id == protected and launcher_id != protected:
-        if business and not shield_enabled(chat_id):
-            send_message(chat_id, "🛡 Владельца ядеркой не замутить.", business=business)
-            return
-        shield_reflect(chat_id, launcher_id, launcher_name, kind="nuke", mins=mins,
-                       business=business, counter_nuke=True)
+    if target_id is None:
+        send_message(chat_id, "☢️ Ядерка взорвалась вхолостую — цель не найдена. "
+                              "Ответь на сообщение того, кого хочешь накрыть.", business=business)
         return
-    # self-nuke in a conversation: the owner mutes himself, his messages get deleted
-    # (he can lift it anytime with /antimuteme)
+    protected = business_owner(business) if business else DEV_ID
+    if protected is not None and target_id == protected:
+        if launcher_id != protected:
+            if business and not shield_enabled(chat_id):
+                send_message(chat_id, "🛡 Владельца ядеркой не замутить.", business=business)
+                return
+            shield_reflect(chat_id, launcher_id, launcher_name, kind="nuke", mins=mins,
+                           business=business, counter_nuke=True)
+            return
+        # owner's own nuke landed on himself (e.g. the replied message was deleted):
+        # never mute the owner — his messages must not be deleted
+        send_message(chat_id, "😎 Ядерка рванула, но владельца не замутить. "
+                              "Ответь на сообщение цели в следующий раз.", business=business)
+        log_mod(chat_id, "☢️ Ядерка владельца по себе — без мута")
+        return
     log_mod(chat_id, "☢️ Ядерка: %s → %s на %s" % (launcher_name, target_name, format_duration(mins)))
     apply_supermute(chat_id, target_id, target_name, mins=mins, business=business)
 
 
 def nuke_target(chat_id, uid, name, msg):
-    """Who gets super-muted: the replied-to author, or the launcher themselves."""
-    tid, tname = reply_target(msg)
-    if tid:
-        return tid, tname
+    """Who gets super-muted: the replied-to author, or the launcher themselves.
+    If the command was a reply but its author is gone (deleted message), return
+    None — never fall back to self-muting the launcher in that case."""
+    rt = msg.get("reply_to_message") or {}
+    if rt:
+        tid, tname = reply_target(msg)
+        return (tid, tname) if tid else (None, None)
     uname = (msg.get("from") or {}).get("username")
     return uid, ("@" + uname) if uname else name
 
@@ -5364,11 +5487,12 @@ def maybe_auto_reply_nuke(chat_id, uid, name, msg, business=None):
     tid = author.get("id")
     if not tid or tid == uid or author.get("is_bot"):
         return False
-    until = muted.get((chat_id, tid))
+    key = _mkey(chat_id, tid, business)
+    until = muted.get(key)
     if until and until > time.time():
         return False
     tname = ("@" + author["username"]) if author.get("username") else (author.get("first_name") or "цель")
-    shield_muted.add((chat_id, tid))  # sticks even in restore mode
+    shield_muted.add(key)  # sticks even in restore mode
     threading.Thread(target=play_nuke, args=(chat_id, uid, name, tid, tname, 10, business),
                      daemon=True).start()
     return True
@@ -6433,7 +6557,7 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
                "muted", "warn", "unwarn", "warns"):
         tid, tname = reply_target(msg)
         if (DEV_ID is not None and tid == DEV_ID and uid != DEV_ID
-                and cmd in ("warn", "mute", "supermute", "kick")):
+                and cmd in ("warn", "mute", "supermute", "kick", "ban")):
             # owner shield FIRST (even for non-admins): muting the bot owner
             # backfires — the attacker gets the supermute instead
             shield_reflect(chat_id, uid, name, kind=cmd, mins=10)
@@ -6540,12 +6664,25 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
             return True
         if cmd == "ban":
             if not tid:
-                send_message(chat_id, "Ответь на сообщение пользователя: <code>/ban</code>")
+                send_message(chat_id, "Ответь на сообщение пользователя: <code>/ban</code> — навсегда, "
+                                      "или <code>/ban 2ч</code> / <code>/ban 1д</code> — на время.")
                 return True
-            res = api_call("banChatMember", {"chat_id": chat_id, "user_id": tid})
+            if tid == uid:
+                send_message(chat_id, "Себя банить нельзя 🙂")
+                return True
+            until, label = _ban_until(arg)
+            payload = {"chat_id": chat_id, "user_id": tid}
+            if until:
+                payload["until_date"] = until
+            res = api_call("banChatMember", payload)
             if res:
-                log_mod(chat_id, "🚫 Бан: %s (%s)" % (tname, name))
-            send_message(chat_id, ("🚫 %s забанен." % html.escape(tname)) if res else "Не вышло: нужны права админа.")
+                banned[(chat_id, tid)] = until
+                save_banned()
+                log_mod(chat_id, "🚫 Бан: %s %s (%s)" % (tname, label, name))
+                send_message(chat_id, "🚫 <b>%s</b> забанен %s." % (html.escape(tname), label),
+                             kb=[[btn("🔓 Разбанить", "unban:%d" % tid)]])
+            else:
+                send_message(chat_id, "Не вышло: нужны права админа.")
             return True
         if cmd == "kick":
             if not tid:
@@ -6560,11 +6697,19 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
                 send_message(chat_id, "Не вышло: нужны права админа.")
             return True
         if cmd == "unban":
-            if not arg.isdigit():
-                send_message(chat_id, "Напиши айди: <code>/unban 123456789</code> (узнать — /id)")
-                return True
-            res = api_call("unbanChatMember", {"chat_id": chat_id, "user_id": int(arg)})
-            send_message(chat_id, "✅ Разбанен." if res else "Не вышло: проверь айди и права бота.")
+            if not tid:
+                if not arg.isdigit():
+                    send_message(chat_id, "Ответь на сообщение или напиши айди: "
+                                          "<code>/unban 123456789</code>")
+                    return True
+                tid, tname = int(arg), "ID %d" % int(arg)
+            res = api_call("unbanChatMember", {"chat_id": chat_id, "user_id": tid})
+            banned.pop((chat_id, tid), None)
+            save_banned()
+            if res:
+                log_mod(chat_id, "🔓 Разбан: %s (%s)" % (tname, name))
+            send_message(chat_id, ("✅ %s разбанен." % html.escape(tname)) if res
+                         else "Не вышло: проверь айди и права бота.")
             return True
         rt = msg.get("reply_to_message") or {}
         mid = rt.get("message_id")
@@ -6806,12 +6951,27 @@ def handle_message(msg):
     counter_mute = text.lower().startswith(("/antimuteme", "/countermute")) or (
         text.startswith("/") and normalize_cmd(text.split(None, 1)[0]) == "smert")
 
-    # super-mute: everything from a muted user is deleted (counter-mute still gets through)
+    # the bot owner is NEVER muted or banned: always able to write (to the bot too)
+    if DEV_ID is not None and uid == DEV_ID:
+        if muted.pop((chat_id, uid), None) is not None:
+            shield_muted.discard((chat_id, uid))
+            save_muted()
+        if banned.pop((chat_id, uid), None) is not None:
+            save_banned()
+    # super-mute: everything from a muted/banned user is deleted (counter-mute still gets through)
     until = muted.get((chat_id, uid))
     if until and not counter_mute:
         if time.time() >= until:
             muted.pop((chat_id, uid), None)
             save_muted()
+        else:
+            api_call("deleteMessage", {"chat_id": chat_id, "message_id": msg.get("message_id")})
+            return
+    bu = banned.get((chat_id, uid))
+    if bu is not None and uid != DEV_ID:
+        if bu and time.time() >= bu:
+            banned.pop((chat_id, uid), None)
+            save_banned()
         else:
             api_call("deleteMessage", {"chat_id": chat_id, "message_id": msg.get("message_id")})
             return
@@ -7173,14 +7333,35 @@ def handle_callback(cq):
         if not allowed:
             answer_callback(cb_id, "🛡 Снять мут может только админ/владелец", alert=True)
             return
-        muted.pop((chat_id, target), None)
-        shield_muted.discard((chat_id, target))
+        key = _mkey(chat_id, target, biz)
+        muted.pop(key, None)
+        shield_muted.discard(key)
         save_muted()
-        api_call("restrictChatMember", {"chat_id": chat_id, "user_id": target,
-                                        "permissions": FULL_PERMS})
+        if not biz:
+            api_call("restrictChatMember", {"chat_id": chat_id, "user_id": target,
+                                             "permissions": FULL_PERMS})
         answer_callback(cb_id, "🔊 Мут снят")
         if msg.get("message_id"):
             edit_message(chat_id, msg["message_id"], "🔊 Мут снят.", business=biz)
+        return
+    if data.startswith("unban:"):
+        try:
+            target = int(data.split(":", 1)[1])
+        except ValueError:
+            return
+        biz = cq.get("business_connection_id")
+        allowed = (business_owner(biz) == uid) if biz else is_chat_admin(chat_id, uid)
+        if not allowed:
+            answer_callback(cb_id, "🛡 Разбанить может только админ/владелец", alert=True)
+            return
+        key = _mkey(chat_id, target, biz)
+        had = banned.pop(key, None)
+        save_banned()
+        if not biz and had is not None:
+            api_call("unbanChatMember", {"chat_id": chat_id, "user_id": target})
+        answer_callback(cb_id, "🔓 Разбанен" if had is not None else "Он не в бане")
+        if msg.get("message_id"):
+            edit_message(chat_id, msg["message_id"], "🔓 Разбанен.", business=biz)
         return
     if data == "btnmode":
         if (msg.get("chat") or {}).get("type") != "private":
@@ -7816,7 +7997,8 @@ BUSINESS_HELP = (
     "/fire /matrix /rocket /spinner\n\n"
     "<b>🛡 Модерация в чатах:</b>\n"
     "/mute 10 — ответь на сообщение: его сообщения удаляются (можно /mute 2ч)\n"
-    "/punish — 👊 кнопки наказаний: мут 10 мин / 1 час / 1 день, чёрная дыра, ядерка, размутить\n"
+    "/ban — 🚫 забанить ответом на сообщение: навсегда или на время (/ban 2ч, /ban 1д); /unban — разбанить\n"
+    "/punish — 👊 кнопки наказаний: мут 10 мин / 1 час / 1 день, бан, чёрная дыра, ядерка, разбанить/размутить\n"
     "/unmute /muted /antimuteme /matnice on|off\n"
     "/blackhole 7д — 🕳 Чёрная дыра: супермут на неделю; /mutelog — журнал модерации\n"
     "/antimute on|off — возвращать только ваши удалённые сообщения в этой переписке\n"
@@ -7906,7 +8088,9 @@ def handle_business_connection(bc):
 
 
 def business_owner(conn):
-    """Who owns this business connection? Cached, re-learned after restarts."""
+    """Who owns this business connection? Cached, re-learned after restarts.
+    This is the developer's personal bot, so if Telegram doesn't answer the
+    lookup the owner is DEV_ID — never None (None used to disable the shield)."""
     for oid, cid in business_conns.items():
         if cid == conn:
             return oid
@@ -7916,7 +8100,7 @@ def business_owner(conn):
         if uid:
             business_conns[uid] = res.get("id") or conn
             return uid
-    return None
+    return DEV_ID
 
 
 def handle_deleted_business_messages(upd):
@@ -7983,18 +8167,37 @@ def handle_business_message(msg):
         if greeting_map.get(chat_id):
             send_message(chat_id, greeting_map[chat_id], business=conn)
 
+    # Mutes and bans in automation chats live in the ("biz", contact_id) key
+    # space: deleting the chat / starting it anew cannot reset them, and they
+    # never leak into the bot's own private chat with the same person.
+    bkey = _mkey(chat_id, uid, conn)
+    is_owner_here = owner is not None and uid == owner
+    if is_owner_here:
+        # the account owner is never muted: lift any stale entry right away
+        if muted.pop(bkey, None) is not None or bkey in shield_muted:
+            shield_muted.discard(bkey)
+            save_muted()
+    else:
+        bu = banned.get(bkey)
+        if bu is not None:
+            if bu and time.time() >= bu:
+                banned.pop(bkey, None)
+                save_banned()
+            else:  # banned contact: every message is removed, no replies
+                api_call("deleteBusinessMessages",
+                         {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
+                return
     # mute in private chats = auto-delete: the restricted person's messages vanish
     # (the counter-mute command itself is always let through)
-    until = muted.get((chat_id, uid))
+    until = muted.get(bkey)
     if until and not counter_mute:
         if time.time() >= until:
-            muted.pop((chat_id, uid), None)
-            shield_muted.discard((chat_id, uid))
+            muted.pop(bkey, None)
+            shield_muted.discard(bkey)
             save_muted()
-        elif not restore_mode.get(chat_id) or (chat_id, uid) in shield_muted:
+        elif not restore_mode.get(chat_id) or bkey in shield_muted:
             # restore mode on = the mute is countered, nothing is deleted —
             # EXCEPT a shield supermute on the attacker, which always sticks.
-            # (a self-nuke also lands the owner in `muted`, and his messages go too)
             api_call("deleteBusinessMessages",
                      {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
             return
@@ -8049,8 +8252,8 @@ def handle_business_message(msg):
     parts = text.split()
     addressed = "@" in parts[0]
     cmd = normalize_cmd(parts[0])
-    # mute/nuke attempts on the owner always reach the shield, even unaddressed
-    is_attack = cmd in ("mute", "supermute", "nuke", "blackhole")
+    # mute/nuke/ban attempts on the owner always reach the shield, even unaddressed
+    is_attack = cmd in ("mute", "supermute", "nuke", "blackhole", "ban")
     if owner is not None and uid != owner and not addressed and not counter_mute and not is_attack:
         return
     if uid and not user.get("is_bot"):
@@ -8067,8 +8270,9 @@ def handle_business_message(msg):
         send_message(chat_id, "🗑 Данные о тебе в боте удалены.", business=conn)
         return
     if cmd in ("antimuteme", "countermute"):
-        had = muted.pop((chat_id, uid), None)
-        shield_muted.discard((chat_id, uid))
+        k = _mkey(chat_id, uid, conn)
+        had = muted.pop(k, None)
+        shield_muted.discard(k)
         save_muted()
         send_message(chat_id, "🛡 Мут снят." if had else "🛡 Ты и так не в муте.", business=conn)
         return
@@ -8207,6 +8411,52 @@ def handle_business_message(msg):
             send_message(chat_id, "🛡 Щит владельца включён: кто попытается тебя замутить — "
                                   "получит супермут сам.", business=conn)
         return
+    if cmd in ("ban", "unban", "разбан"):
+        # ban works in automation chats (Telegram can't restrict a private
+        # contact, so the bot deletes everything they send — forever or for a time)
+        if owner is not None and uid != owner:
+            if cmd == "ban" and shield_enabled(chat_id):
+                shield_reflect(chat_id, uid, name, kind="ban", mins=10, business=conn)
+            return
+        rt = msg.get("reply_to_message") or {}
+        author = rt.get("from") or {}
+        target = author.get("id")
+        target_name = ("@" + author["username"]) if author.get("username") else \
+            (author.get("first_name") or "собеседник")
+        if cmd in ("unban", "разбан"):
+            if not target and arg.isdigit():
+                target = int(arg)
+                target_name = "ID %d" % target
+            if not target:
+                send_message(chat_id, "Ответь на сообщение или напиши ID: <code>/unban 123456789</code>",
+                             business=conn)
+                return
+            had = banned.pop(_mkey(chat_id, target, conn), None)
+            save_banned()
+            log_mod(chat_id, "🔓 Разбан: %s" % target_name)
+            send_message(chat_id, ("🔓 %s разбанен." % html.escape(target_name)) if had is not None
+                         else "Этот человек не в бане.", business=conn)
+            return
+        if not target:
+            send_message(chat_id, "Ответь на сообщение человека: <code>/ban</code> — навсегда, "
+                                  "или <code>/ban 2ч</code> — на время.", business=conn)
+            return
+        if owner is not None and target == owner:
+            send_message(chat_id, "Себя банить нельзя 🙂", business=conn)
+            return
+        until, label = _ban_until(arg)
+        key = _mkey(chat_id, target, conn)
+        banned[key] = until
+        save_banned()
+        if muted.pop(key, None) is not None:
+            save_muted()
+        shield_muted.discard(key)
+        log_mod(chat_id, "🚫 Бан в переписке: %s %s (%s)" % (target_name, label, name))
+        send_message(chat_id, "🚫 <b>%s</b> забанен %s. Все его сообщения удаляются автоматически.\n"
+                              "Снять: /unban ответом на его сообщение." %
+                     (html.escape(target_name), label),
+                     kb=[[btn("🔓 Разбанить", "unban:%d" % target)]], business=conn)
+        return
     if cmd in ("mute", "supermute", "unmute", "muted"):
         if owner is not None and uid != owner:
             if cmd in ("mute", "supermute") and shield_enabled(chat_id):
@@ -8223,20 +8473,24 @@ def handle_business_message(msg):
         if cmd == "muted":
             now = time.time()
             active = ["• <code>%s</code> — ещё %s" % (u, format_duration(int(t - now) // 60 + 1))
-                      for (c, u), t in muted.items() if c == chat_id and t > now]
-            send_message(chat_id, ("🤐 Замучены:\n" + "\n".join(active)) if active else "Никого нет в муте.",
-                         business=conn)
+                      for (c, u), t in muted.items() if c == "biz" and t > now]
+            for (c, u), t in banned.items():
+                if c == "biz":
+                    active.append("🚫 <code>%s</code> — %s" % (
+                        u, "навсегда" if not t else "ещё " + format_duration(int(t - now) // 60 + 1)))
+            send_message(chat_id, ("🤐 Замучены/забанены:\n" + "\n".join(active)) if active
+                         else "Никого нет в муте.", business=conn)
             return
         if not target:
             send_message(chat_id, "Ответь на сообщение человека: <code>/%s</code>" % cmd, business=conn)
             return
-        if target == owner:
+        if owner is not None and target == owner:
             send_message(chat_id, "Себя мутить нельзя 🙂", business=conn)
             return
         if cmd in ("mute", "supermute"):
             mins = parse_duration(arg, default=1440 if cmd == "supermute" else 10,
                                    hi=MAX_MUTE_MIN)
-            muted[(chat_id, target)] = int(time.time()) + mins * 60
+            muted[_mkey(chat_id, target, conn)] = int(time.time()) + mins * 60
             save_muted()
             log_mod(chat_id, "🤐 Мут: %s на %s (%s)" %
                     (target_name, format_duration(mins), "владелец"))
@@ -8244,8 +8498,9 @@ def handle_business_message(msg):
                          format_duration(mins),
                          kb=[[btn("🔊 Снять мут", "unmute:%d" % target)]], business=conn)
         else:
-            muted.pop((chat_id, target), None)
-            shield_muted.discard((chat_id, target))
+            key = _mkey(chat_id, target, conn)
+            muted.pop(key, None)
+            shield_muted.discard(key)
             save_muted()
             log_mod(chat_id, "🔊 Размут: %s" % target_name)
             send_message(chat_id, "🔊 Мут снят.", business=conn)
@@ -8740,6 +8995,7 @@ def main():
         raise SystemExit(1)
     load_stats()
     load_muted()
+    load_banned()
     load_dev_ids()
     load_shakal_state()
     start_health_server()

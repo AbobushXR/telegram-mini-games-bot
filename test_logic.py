@@ -936,10 +936,10 @@ def test_mute_pack():
              "from": {"id": 77, "first_name": "Me"}, "text": "/blackhole 2ч",
              "reply_to_message": {"from": {"id": 99, "first_name": "Bob"}}})
         for _ in range(80):
-            if (20, 99) in bot.muted and any("ЧЁРНАЯ ДЫРА" in t for t in sent):
+            if ("biz", 99) in bot.muted and any("ЧЁРНАЯ ДЫРА" in t for t in sent):
                 break
             time.sleep(0.05)
-        assert (20, 99) in bot.muted and (20, 99) in bot.shield_muted
+        assert ("biz", 99) in bot.muted and ("biz", 99) in bot.shield_muted
         assert any("ЧЁРНАЯ ДЫРА" in t for t in sent)
         bot.muted.clear()
         bot.shield_muted.clear()
@@ -947,7 +947,7 @@ def test_mute_pack():
             {"business_connection_id": "c", "chat": {"id": 20}, "message_id": 2,
              "from": {"id": 99, "first_name": "Bob"}, "text": "/blackhole",
              "reply_to_message": {"from": {"id": 77, "first_name": "Me"}}})
-        assert (20, 99) in bot.muted and (20, 77) not in bot.muted
+        assert ("biz", 99) in bot.muted and ("biz", 77) not in bot.muted
         # business /mute 2ч from the owner
         bot.muted.clear()
         sent.clear()
@@ -955,7 +955,7 @@ def test_mute_pack():
             {"business_connection_id": "c", "chat": {"id": 20}, "message_id": 3,
              "from": {"id": 77, "first_name": "Me"}, "text": "/mute 2ч",
              "reply_to_message": {"from": {"id": 99, "first_name": "Bob"}}})
-        assert (20, 99) in bot.muted and bot.muted[(20, 99)] - time.time() > 7000
+        assert ("biz", 99) in bot.muted and bot.muted[("biz", 99)] - time.time() > 7000
         sent.clear()
         bot.handle_business_message(
             {"business_connection_id": "c", "chat": {"id": 20}, "message_id": 4,
@@ -971,6 +971,224 @@ def test_mute_pack():
         bot.mod_log.clear()
         bot.muted.clear()
         bot.shield_muted.clear()
+
+
+def test_mute_bypass_and_ban():
+    import tempfile
+    import threading
+    orig = (bot.api_call, bot.send_message, bot.edit_message, bot.is_chat_admin,
+            bot.play_frames, bot.answer_callback, bot.business_owner, bot.BOT_ID, bot.DEV_ID)
+    sent, api_calls, answers = [], [], []
+    bot.BOT_ID = 999
+    bot.DEV_ID = 8847753379
+    bot.business_owner = lambda conn: 77
+    bot.api_call = lambda m, p=None, timeout=35: (
+        api_calls.append((m, p or {})) or
+        ({"status": "administrator"} if m == "getChatMember" and (p or {}).get("user_id") == 999 else
+         ({"status": "member"} if m == "getChatMember" else True)))
+    bot.send_message = lambda chat_id, text, kb=None, business=None: \
+        sent.append((chat_id, text, kb)) or {"message_id": len(sent)}
+    bot.edit_message = lambda *a, **k: True
+    bot.is_chat_admin = lambda chat_id, uid: True
+    bot.play_frames = lambda *a, **k: True
+    bot.answer_callback = lambda cb_id, text=None, alert=False: answers.append(text) or True
+    bot.muted.clear()
+    bot.banned.clear()
+    bot.shield_muted.clear()
+    bot.mod_log.clear()
+    try:
+        # 1) simultaneous /nuke: the friend attacks the owner while the owner
+        # attacks the friend — the owner is never muted, the friend is
+        a = {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 1,
+             "from": {"id": 77, "first_name": "Me"}, "text": "/nuke",
+             "reply_to_message": {"from": {"id": 99, "first_name": "Bob"}}}
+        b = {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 2,
+             "from": {"id": 99, "first_name": "Bob"}, "text": "/nuke",
+             "reply_to_message": {"from": {"id": 77, "first_name": "Me"}}}
+        real_frames = bot.play_frames
+        bot.play_frames = lambda *a, **k: time.sleep(0.15)  # both nukes in flight together
+        try:
+            t1 = threading.Thread(target=bot.handle_business_message, args=(a,))
+            t2 = threading.Thread(target=bot.handle_business_message, args=(b,))
+            t1.start(); t2.start(); t1.join(); t2.join()
+            for _ in range(80):
+                if ("biz", 99) in bot.muted and any("отразил" in s[1] for s in sent):
+                    break
+                time.sleep(0.05)
+        finally:
+            bot.play_frames = real_frames
+        assert ("biz", 99) in bot.muted and ("biz", 77) not in bot.muted
+        assert any("отразил" in s[1] for s in sent)
+        # 2) replying to a deleted message (no author) must not self-nuke anyone,
+        # and an owner's nuke on himself never mutes/deletes his texts
+        assert bot.nuke_target(10, 77, "Me", {"reply_to_message": {"message_id": 5}}) == (None, None)
+        bot.muted.clear(); bot.shield_muted.clear()
+        bot.play_nuke(10, 77, "Me", None, None, mins=5, business="c")
+        assert ("biz", 77) not in bot.muted and not bot.muted
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 3,
+             "from": {"id": 77, "first_name": "Me"}, "text": "/nuke"})
+        for _ in range(40):
+            time.sleep(0.05)
+            if any("не замутить" in s[1] for s in sent):
+                break
+        assert ("biz", 77) not in bot.muted
+        api_calls.clear()
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 4,
+             "from": {"id": 77, "first_name": "Me"}, "text": "мой текст"})
+        assert not any(m == "deleteBusinessMessages" for m, _ in api_calls)
+
+        # 3) ban in a conversation: forever by default, deletes messages even
+        # if the contact deletes the chat and starts a new one (new chat id)
+        bot.muted.clear(); bot.banned.clear(); bot.shield_muted.clear()
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 1,
+             "from": {"id": 77, "first_name": "Me"}, "text": "/ban",
+             "reply_to_message": {"from": {"id": 99, "first_name": "Bob"}}})
+        assert ("biz", 99) in bot.banned and bot.banned[("biz", 99)] == 0
+        api_calls.clear()
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 777}, "message_id": 5,
+             "from": {"id": 99, "first_name": "Bob"}, "text": "привет из нового чата"})
+        assert any(m == "deleteBusinessMessages" for m, _ in api_calls)
+        # "even in the bot": a private chat with the bot is a separate key space
+        api_calls.clear()
+        bot.handle_message({"chat": {"id": 99, "type": "private"}, "message_id": 7,
+                            "from": {"id": 99, "first_name": "Bob"}, "text": "/ping"})
+        assert not any(m == "deleteMessage" for m, _ in api_calls)
+        # banned user cannot write in a business chat either
+        api_calls.clear()
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 6,
+             "from": {"id": 99, "first_name": "Bob"}, "text": "ещё пишу"})
+        assert any(m == "deleteBusinessMessages" for m, _ in api_calls)
+        # a contact cannot unban himself
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 7,
+             "from": {"id": 99, "first_name": "Bob"}, "text": "/unban@MySuperGame2026_bot"})
+        assert ("biz", 99) in bot.banned
+        # owner unbans by reply
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 8,
+             "from": {"id": 77, "first_name": "Me"}, "text": "/unban",
+             "reply_to_message": {"from": {"id": 99, "first_name": "Bob"}}})
+        assert ("biz", 99) not in bot.banned
+        # timed ban: "2ч" and automatic expiry
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 9,
+             "from": {"id": 77, "first_name": "Me"}, "text": "/ban 2ч",
+             "reply_to_message": {"from": {"id": 88, "first_name": "Tim"}}})
+        assert ("biz", 88) in bot.banned and bot.banned[("biz", 88)] - time.time() > 7000
+        bot.banned[("biz", 88)] = time.time() - 5
+        api_calls.clear()
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 10,
+             "from": {"id": 88, "first_name": "Tim"}, "text": "снова я"})
+        assert ("biz", 88) not in bot.banned
+        assert not any(m == "deleteBusinessMessages" for m, _ in api_calls)
+        # contact tries /бан on the owner -> reflects (owner never banned/muted)
+        bot.muted.clear(); bot.shield_muted.clear()
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 30}, "message_id": 11,
+             "from": {"id": 88, "first_name": "Tim"}, "text": "/бан",
+             "reply_to_message": {"from": {"id": 77, "first_name": "Me"}}})
+        assert ("biz", 88) in bot.muted and ("biz", 77) not in bot.banned
+        # unban button in a conversation
+        bot.banned[("biz", 99)] = 0
+        bot.handle_callback({"id": "cb", "data": "unban:99", "business_connection_id": "c",
+                              "from": {"id": 77, "first_name": "Me"},
+                              "message": {"message_id": 9, "chat": {"id": 30, "type": "private"}}})
+        assert ("biz", 99) not in bot.banned
+        # 4) mutes do not leak between the automation chat and the bot private chat
+        bot.muted.clear(); bot.banned.clear(); bot.shield_muted.clear()
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 12,
+             "from": {"id": 77, "first_name": "Me"}, "text": "/mute 1ч",
+             "reply_to_message": {"from": {"id": 99, "first_name": "Bob"}}})
+        assert ("biz", 99) in bot.muted
+        api_calls.clear()
+        bot.handle_message({"chat": {"id": 99, "type": "private"}, "message_id": 13,
+                            "from": {"id": 99, "first_name": "Bob"}, "text": "привет"})
+        assert not any(m == "deleteMessage" for m, _ in api_calls)
+        # 5) the owner can always write to the bot (stale self-mute is lifted)
+        bot.muted[(8847753379, 8847753379)] = time.time() + 600
+        api_calls.clear()
+        bot.handle_message({"chat": {"id": 8847753379, "type": "private"}, "message_id": 14,
+                            "from": {"id": 8847753379, "first_name": "Owner"}, "text": "/ping"})
+        assert not any(m == "deleteMessage" for m, _ in api_calls)
+        assert (8847753379, 8847753379) not in bot.muted
+
+        # 6) group /ban: forever (no until_date), timed (until_date), /unban, shield
+        bot.muted.clear(); bot.banned.clear(); bot.shield_muted.clear()
+        api_calls.clear()
+        bot.handle_tool_command("ban", "", "/ban",
+                                 {"reply_to_message": {"from": {"id": 55, "first_name": "Vic"}}},
+                                 -9, 5, "Admin", False)
+        bcalls = [p for m, p in api_calls if m == "banChatMember"]
+        assert bcalls and bcalls[-1]["user_id"] == 55 and "until_date" not in bcalls[-1]
+        assert (-9, 55) in bot.banned and bot.banned[(-9, 55)] == 0
+        api_calls.clear()
+        bot.handle_tool_command("ban", "2ч", "/ban 2ч",
+                                 {"reply_to_message": {"from": {"id": 56, "first_name": "Tim"}}},
+                                 -9, 5, "Admin", False)
+        bc = [p for m, p in api_calls if m == "banChatMember"][-1]
+        assert bc["user_id"] == 56 and bc["until_date"] - time.time() > 7000
+        assert (-9, 56) in bot.banned
+        api_calls.clear()
+        bot.handle_tool_command("unban", "", "/unban",
+                                 {"reply_to_message": {"from": {"id": 56, "first_name": "Tim"}}},
+                                 -9, 5, "Admin", False)
+        assert any(m == "unbanChatMember" and p.get("user_id") == 56 for m, p in api_calls)
+        assert (-9, 56) not in bot.banned
+        # non-admin cannot ban
+        real_admin = bot.is_chat_admin
+        bot.is_chat_admin = lambda chat_id, uid: False
+        api_calls.clear()
+        bot.handle_tool_command("ban", "", "/ban",
+                                 {"reply_to_message": {"from": {"id": 57, "first_name": "Eve"}}},
+                                 -9, 66, "Stranger", False)
+        bot.is_chat_admin = real_admin
+        assert not any(m == "banChatMember" for m, _ in api_calls)
+        # attempt to ban the owner reflects onto the attacker
+        bot.muted.clear(); bot.shield_muted.clear(); api_calls.clear()
+        bot.handle_tool_command("ban", "", "/ban",
+                                 {"reply_to_message": {"from": {"id": 8847753379, "first_name": "Owner"}}},
+                                 -9, 66, "Stranger", False)
+        assert (-9, 66) in bot.muted and not any(m == "banChatMember" for m, _ in api_calls)
+        # unban button in a group
+        bot.banned[(-9, 58)] = 0
+        api_calls.clear()
+        bot.handle_callback({"id": "cb", "data": "unban:58", "from": {"id": 5, "first_name": "Admin"},
+                              "message": {"message_id": 10, "chat": {"id": -9, "type": "supergroup"}}})
+        assert (-9, 58) not in bot.banned and any(m == "unbanChatMember" for m, _ in api_calls)
+        # 7) persistence of bans (forever = 0 + timed), owner is never restored as banned
+        old_bp = bot.BANNED_PATH
+        bot.BANNED_PATH = tempfile.mktemp(suffix="banned.json")
+        try:
+            bot.banned.clear()
+            bot.banned[("biz", 99)] = 0
+            bot.banned[(-5, 7)] = time.time() + 600
+            bot.banned[(-5, 8847753379)] = 0
+            bot.save_banned()
+            bot.banned.clear()
+            bot.load_banned()
+            assert bot.banned[("biz", 99)] == 0 and (-5, 7) in bot.banned
+            assert (-5, 8847753379) not in bot.banned
+        finally:
+            bot.BANNED_PATH = old_bp
+    finally:
+        (bot.api_call, bot.send_message, bot.edit_message, bot.is_chat_admin,
+         bot.play_frames, bot.answer_callback, bot.business_owner, bot.BOT_ID, bot.DEV_ID) = orig
+        for t in list(bot.lockdown_timers.values()):
+            t.cancel()
+        bot.lockdown_timers.clear()
+        bot.lockdown_state.clear()
+        bot.mod_log.clear()
+        bot.muted.clear()
+        bot.banned.clear()
+        bot.shield_muted.clear()
+        bot.punish_targets.clear()
 
 
 def test_punish_and_kick():
@@ -1064,15 +1282,15 @@ def test_punish_and_kick():
         bot.handle_callback({"id": "cb", "data": "pun:m10:99", "business_connection_id": "c",
                               "from": {"id": 77, "first_name": "Me"},
                               "message": {"message_id": 9, "chat": {"id": 20, "type": "private"}}})
-        assert (20, 99) in bot.muted
+        assert ("biz", 99) in bot.muted
         assert any("Мут: Bob на 10 мин" in t for _, t in bot.mod_log[20])
         # a non-owner pressing the buttons is refused
         answers.clear()
-        bot.muted.pop((20, 99), None)
+        bot.muted.pop(("biz", 99), None)
         bot.handle_callback({"id": "cb", "data": "pun:m10:99", "business_connection_id": "c",
                               "from": {"id": 99, "first_name": "Bob"},
                               "message": {"message_id": 9, "chat": {"id": 20, "type": "private"}}})
-        assert (20, 99) not in bot.muted and any("владелец" in str(a) for a in answers)
+        assert ("biz", 99) not in bot.muted and any("владелец" in str(a) for a in answers)
         # trying to punish the owner in a group reflects onto the attacker
         bot.muted.clear()
         bot.shield_muted.clear()
@@ -1595,13 +1813,13 @@ def test_smerte():
         bot.shield_disabled.add(10)
         bot.autoantimute_disabled.add(10)
         bot.restore_mode[10] = False
-        bot.muted[(10, 77)] = int(time.time()) + 3600
+        bot.muted[("biz", 77)] = int(time.time()) + 3600
         bot.handle_business_message(
             {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 1,
              "from": {"id": 77, "first_name": "Me"}, "text": "/с.м.е.р.т"})
         assert 10 in bot.smerte_chats and 10 not in bot.shield_disabled
         assert 10 not in bot.autoantimute_disabled and bot.restore_mode.get(10) is True
-        assert (10, 77) not in bot.muted
+        assert ("biz", 77) not in bot.muted
         assert any("С.М.Е.Р.Т. АКТИВИРОВАН" in t for t in sent)
         # a contact cannot switch it off, but his mute attempt on the owner now
         # reflects with the boosted 30-minute counter-supermute
@@ -1613,9 +1831,9 @@ def test_smerte():
             {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 3,
              "from": {"id": 99, "first_name": "Bob"}, "text": "/мут",
              "reply_to_message": {"from": {"id": 77, "first_name": "Me"}}})
-        assert (10, 99) in bot.muted
-        assert bot.muted[(10, 99)] - time.time() > 25 * 60  # boosted while S.M.E.R.T. is on
-        assert (10, 77) not in bot.muted
+        assert ("biz", 99) in bot.muted
+        assert bot.muted[("biz", 99)] - time.time() > 25 * 60  # boosted while S.M.E.R.T. is on
+        assert ("biz", 77) not in bot.muted
         # owner can switch it back off
         bot.handle_business_message(
             {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 4,
@@ -1674,10 +1892,10 @@ def test_auto_reply_nuke():
              "reply_to_message": {"from": {"id": 99, "first_name": "Bob", "username": "bob"},
                                   "text": "привет"}})
         for _ in range(60):
-            if (10, 99) in bot.muted and any("СУПЕРМУТ" in t for t in sent):
+            if ("biz", 99) in bot.muted and any("СУПЕРМУТ" in t for t in sent):
                 break
             time.sleep(0.05)
-        assert (10, 99) in bot.muted and (10, 99) in bot.shield_muted
+        assert ("biz", 99) in bot.muted and ("biz", 99) in bot.shield_muted
         assert any("СУПЕРМУТ" in t for t in sent)
         # the nuked contact's next messages get deleted despite restore mode
         api_methods.clear()
@@ -1686,17 +1904,17 @@ def test_auto_reply_nuke():
              "from": {"id": 99, "first_name": "Bob"}, "text": "ещё пишу"})
         assert "deleteBusinessMessages" in api_methods
         # explicit /nuke reply also sticks in restore mode now
-        bot.muted.pop((10, 99), None)
-        bot.shield_muted.discard((10, 99))
+        bot.muted.pop(("biz", 99), None)
+        bot.shield_muted.discard(("biz", 99))
         bot.handle_business_message(
             {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 3,
              "from": {"id": 77, "first_name": "Me"}, "text": "/nuke",
              "reply_to_message": {"from": {"id": 99, "first_name": "Bob"}, "text": "привет"}})
         for _ in range(60):
-            if (10, 99) in bot.muted:
+            if ("biz", 99) in bot.muted:
                 break
             time.sleep(0.05)
-        assert (10, 99) in bot.muted and (10, 99) in bot.shield_muted
+        assert ("biz", 99) in bot.muted and ("biz", 99) in bot.shield_muted
         # contact replying to the owner triggers nothing; owner replying to
         # himself or to a bot triggers nothing either
         bot.muted.clear()
@@ -1705,18 +1923,18 @@ def test_auto_reply_nuke():
             {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 4,
              "from": {"id": 99, "first_name": "Bob"}, "text": "мой ответ",
              "reply_to_message": {"from": {"id": 77, "first_name": "Me"}, "text": "x"}})
-        assert (10, 77) not in bot.muted
+        assert ("biz", 77) not in bot.muted
         bot.handle_business_message(
             {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 5,
              "from": {"id": 77, "first_name": "Me"}, "text": "сам себе",
              "reply_to_message": {"from": {"id": 77, "first_name": "Me"}, "text": "x"}})
-        assert (10, 77) not in bot.muted
+        assert ("biz", 77) not in bot.muted
         bot.handle_business_message(
             {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 6,
              "from": {"id": 77, "first_name": "Me"}, "text": "боту",
              "reply_to_message": {"from": {"id": 555, "first_name": "Bot", "is_bot": True},
                                   "text": "x"}})
-        assert (10, 555) not in bot.muted
+        assert ("biz", 555) not in bot.muted
         # group helper: developer's reply nukes the author; no re-trigger while muted
         assert bot.maybe_auto_reply_nuke(
             -5, 8847753379, "Owner",
@@ -1790,18 +2008,18 @@ def test_nuke_animation():
     try:
         bot.muted.clear()
         bot.play_nuke(10, 77, "Me", 77, "Me", mins=5, business="c")
-        assert (10, 77) in bot.muted
+        assert ("biz", 77) not in bot.muted  # the owner is never muted, even by himself
         api_calls.clear()
         bot.handle_business_message({"business_connection_id": "c", "chat": {"id": 10},
                                      "message_id": 3, "from": {"id": 77, "first_name": "Me"},
                                      "text": "привет"})
-        assert "deleteBusinessMessages" in api_calls  # owner's own message deleted while muted
+        assert "deleteBusinessMessages" not in api_calls  # owner's text is never deleted
         bot.muted.clear()
         bot.play_nuke(10, 99, "Bob", 77, "Me", mins=5, business="c")
-        assert (10, 77) not in bot.muted  # contact cannot supermute the owner
+        assert ("biz", 77) not in bot.muted and ("biz", 99) in bot.muted  # attack reflects
     finally:
         bot.play_frames, bot.api_call, bot.send_message, bot.business_owner = orig2
-        bot.muted.pop((10, 77), None)
+        bot.muted.pop(("biz", 77), None)
 
 
 def test_owner_shield():
@@ -1843,7 +2061,7 @@ def test_owner_shield():
             {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 1,
              "from": {"id": 99, "first_name": "Bob"}, "text": "/mute@MySuperGame2026_bot",
              "reply_to_message": {"from": {"id": 77, "first_name": "Owner"}}})
-        assert (10, 99) in bot.muted
+        assert ("biz", 99) in bot.muted
         assert any("владение" in t for t in sent) and any("отразил атаку" in t for t in sent)
         # plain /mute (no @bot) from a contact also reflects — even with restore
         # mode on, the shield supermute on the attacker still deletes his messages
@@ -1854,7 +2072,7 @@ def test_owner_shield():
             {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 5,
              "from": {"id": 99, "first_name": "Bob"}, "text": "/mute",
              "reply_to_message": {"from": {"id": 77, "first_name": "Owner"}}})
-        assert (10, 99) in bot.muted and (10, 99) in bot.shield_muted
+        assert ("biz", 99) in bot.muted and ("biz", 99) in bot.shield_muted
         api_methods.clear()
         bot.handle_business_message(
             {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 6,
@@ -1865,7 +2083,7 @@ def test_owner_shield():
         # nuke onto the owner reflects too
         bot.muted.clear()
         bot.play_nuke(10, 99, "Bob", 77, "Owner", mins=10, business="c")
-        assert (10, 99) in bot.muted and (10, 77) not in bot.muted
+        assert ("biz", 99) in bot.muted and ("biz", 77) not in bot.muted
         # automatic anti-mute in a group: restricting the owner is lifted
         # automatically and the attacker gets supermuted instead
         bot.muted.clear()
@@ -1915,7 +2133,7 @@ def test_owner_shield():
             {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 2,
              "from": {"id": 99, "first_name": "Bob"}, "text": "/mute@MySuperGame2026_bot",
              "reply_to_message": {"from": {"id": 77, "first_name": "Owner"}}})
-        assert (10, 99) not in bot.muted
+        assert ("biz", 99) not in bot.muted
         bot.shield_disabled.discard(10)
     finally:
         bot.api_call, bot.send_message, bot.is_chat_admin, bot.play_frames = orig
@@ -2033,7 +2251,7 @@ def test_restore_deleted():
     bot.api_call = lambda m, p=None, timeout=35: calls.append(m) or None
     bot.business_conns[77] = "c"   # owner known: mute enforcement can act
     try:
-        bot.muted[(10, 99)] = time.time() + 600
+        bot.muted[("biz", 99)] = time.time() + 600
         bot.handle_business_message({"business_connection_id": "c", "chat": {"id": 10},
                                      "message_id": 6, "from": {"id": 99, "first_name": "Bob"},
                                      "text": "ещё секрет"})
@@ -2045,7 +2263,7 @@ def test_restore_deleted():
         assert "deleteBusinessMessages" in calls
     finally:
         bot.api_call = orig
-        bot.muted.pop((10, 99), None)
+        bot.muted.pop(("biz", 99), None)
         bot.business_conns.pop(77, None)
     bot.restore_mode.pop(10)
 
@@ -2064,12 +2282,12 @@ def test_business_mute():
         return m
 
     bot.handle_business_message(bmsg(77, "/mute 5", reply=99))   # owner mutes the contact
-    assert (10, 99) in bot.muted
+    assert ("biz", 99) in bot.muted
     bot.handle_business_message(bmsg(99, "привет"))             # contact: deleted (no crash)
     bot.handle_business_message(bmsg(99, "/mute 5", reply=77))  # contact cannot mute the owner
-    assert (10, 77) not in bot.muted
+    assert ("biz", 77) not in bot.muted
     bot.handle_business_message(bmsg(77, "/unmute", reply=99))
-    assert (10, 99) not in bot.muted
+    assert ("biz", 99) not in bot.muted
     bot.business_conns.pop(77)
     bot.muted.clear()
 
@@ -2136,6 +2354,7 @@ if __name__ == "__main__":
     test_new_features(); print("new features OK")
     test_mute_pack(); print("mute pack OK")
     test_punish_and_kick(); print("punish + kick OK")
+    test_mute_bypass_and_ban(); print("mute bypass + ban OK")
     test_big_additions(); print("big additions OK")
     test_tts(); print("text-to-speech OK")
     test_whatsapp(); print("whatsapp adapter OK")
