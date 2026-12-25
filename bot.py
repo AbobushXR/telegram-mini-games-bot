@@ -5964,7 +5964,8 @@ def handle_message(msg):
                         save_dev_ids()
                         send_message(chat_id, "➕ <code>%s</code> теперь тоже разработчик." % target)
             return
-    counter_mute = text.lower().startswith(("/antimuteme", "/countermute"))
+    counter_mute = text.lower().startswith(("/antimuteme", "/countermute")) or (
+        text.startswith("/") and normalize_cmd(text.split(None, 1)[0]) == "smert")
 
     # super-mute: everything from a muted user is deleted (counter-mute still gets through)
     until = muted.get((chat_id, uid))
@@ -6029,6 +6030,14 @@ def handle_message(msg):
         eff = take_pending_effect(chat_id, uid)  # text typed after pressing an effect button
         if eff:
             run_effect(chat_id, eff, text[:80])
+            return
+        # bare ☠️ С.М.Е.Р.Т (no slash, Russian or English) also activates — developer only
+        if uid == DEV_ID and text and normalize_cmd(text.split(None, 1)[0]) == "smert":
+            _a = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+            if _a.lower() in ("off", "выкл", "0"):
+                deactivate_smerte(chat_id)
+            else:
+                activate_smerte(chat_id, DEV_ID)
             return
         # automatic reply strike: developer's plain reply nukes the author
         if uid == DEV_ID and text and maybe_auto_reply_nuke(chat_id, uid, name, msg):
@@ -7084,6 +7093,15 @@ def handle_business_message(msg):
         eff = take_pending_effect(chat_id, uid)
         if eff:
             run_effect(chat_id, eff, text[:80], conn)
+            return
+        # bare ☠️ С.М.Е.Р.Т (no slash, Russian or English) also activates — owner only
+        if owner is not None and uid == owner and text and \
+                normalize_cmd(text.split(None, 1)[0]) == "smert":
+            _a = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+            if _a.lower() in ("off", "выкл", "0"):
+                deactivate_smerte(chat_id, business=conn)
+            else:
+                activate_smerte(chat_id, owner, business=conn)
             return
         # automatic reply strike: owner's plain reply nukes the contact
         if owner is not None and uid == owner and text and \

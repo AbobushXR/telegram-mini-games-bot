@@ -1124,6 +1124,7 @@ def test_geo_chat_and_unmute_button():
 def test_smerte():
     # ☠️ С.М.Е.Р.Т.: dotted/Russian aliases normalize to one canonical command
     for raw, want in [("/с.м.е.р.т", "smert"), ("смёрт", "smert"), ("/S_M_E_R_T", "smert"),
+                      ("/С.М.Е.Р.Т", "smert"), ("С.М.Е.Р.Т", "smert"), ("/смёрт", "smert"),
                       ("/s.m.e.r.t@MySuperGame2026_bot", "smert"), ("/smerte", "smert"),
                       ("/мут", "mute"), ("/voice_spongebob", "voice_spongebob"), ("/mute", "mute")]:
         assert bot.normalize_cmd(raw) == want, raw
@@ -1173,6 +1174,20 @@ def test_smerte():
             {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 4,
              "from": {"id": 77, "first_name": "Me"}, "text": "/smert off"})
         assert 10 not in bot.smerte_chats and 10 in bot.shield_disabled
+        # bare word without slash (uppercase Russian) also activates in a conversation
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 11}, "message_id": 1,
+             "from": {"id": 77, "first_name": "Me"}, "text": "С.М.Е.Р.Т"})
+        assert 11 in bot.smerte_chats
+        # full normal path: uppercase Russian /С.М.Е.Р.Т in a group, English in private
+        bot.handle_message(
+            {"chat": {"id": -12, "type": "supergroup"}, "message_id": 1,
+             "from": {"id": 8847753379, "first_name": "Owner"}, "text": "/С.М.Е.Р.Т"})
+        assert -12 in bot.smerte_chats
+        bot.handle_message(
+            {"chat": {"id": 8847753379, "type": "private"}, "message_id": 2,
+             "from": {"id": 8847753379, "first_name": "Owner"}, "text": "/s_m_e_r_t"})
+        assert 8847753379 in bot.smerte_chats
         # group: the developer activates even without admin rights; a stranger cannot
         assert bot.handle_tool_command("с.м.е.р.т", "", "/с.м.е.р.т", {}, -7, 8847753379, "Owner", False)
         assert -7 in bot.smerte_chats
@@ -1186,6 +1201,7 @@ def test_smerte():
         bot.shield_disabled.discard(10)
         bot.autoantimute_disabled.discard(10)
         bot.restore_mode.pop(10, None)
+        bot.restore_mode.pop(11, None)
         bot.muted.clear()
         bot.shield_muted.clear()
 
