@@ -1193,7 +1193,8 @@ def test_owner_shield():
     bot.shield_disabled.clear()
     orig = (bot.api_call, bot.send_message, bot.is_chat_admin, bot.play_frames)
     sent = []
-    bot.api_call = lambda *a, **k: {"status": "member"}
+    api_methods = []
+    bot.api_call = lambda *a, **k: api_methods.append(a[0] if a else "") or {"status": "member"}
     bot.send_message = lambda chat_id, text, kb=None, business=None: sent.append(text) or True
     bot.is_chat_admin = lambda chat_id, uid: True
     bot.play_frames = lambda *a, **k: True
@@ -1215,6 +1216,23 @@ def test_owner_shield():
              "reply_to_message": {"from": {"id": 77, "first_name": "Owner"}}})
         assert (10, 99) in bot.muted
         assert any("владение" in t for t in sent) and any("отразил атаку" in t for t in sent)
+        # plain /mute (no @bot) from a contact also reflects — even with restore
+        # mode on, the shield supermute on the attacker still deletes his messages
+        bot.muted.clear()
+        bot.shield_muted.clear()
+        bot.restore_mode[10] = True
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 5,
+             "from": {"id": 99, "first_name": "Bob"}, "text": "/mute",
+             "reply_to_message": {"from": {"id": 77, "first_name": "Owner"}}})
+        assert (10, 99) in bot.muted and (10, 99) in bot.shield_muted
+        api_methods.clear()
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 6,
+             "from": {"id": 99, "first_name": "Bob"}, "text": "ещё пишу"})
+        assert "deleteBusinessMessages" in api_methods
+        bot.restore_mode.pop(10, None)
+        bot.shield_muted.clear()
         # nuke onto the owner reflects too
         bot.muted.clear()
         bot.play_nuke(10, 99, "Bob", 77, "Owner", mins=10, business="c")

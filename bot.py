@@ -76,6 +76,7 @@ matnice = {}              # chat_id -> True when bad words are answered nicely
 mat_warned = {}           # (chat_id, user_id) -> ts of last warning
 antimute = {}             # chat_id -> set(user_ids) that get auto-unmuted
 shield_disabled = set()   # business chat_ids where the owner shield is turned off
+shield_muted = set()      # (chat_id, user_id) supermuted BY the shield: restore-mode must not spare them
 autoantimute_disabled = set()  # chat_ids where automatic owner anti-mute is off
 warns = {}                # (chat_id, user_id) -> count (3 = auto-mute)
 link_filter = set()       # chat_ids deleting links from non-admins
@@ -4819,6 +4820,7 @@ def shield_reflect(chat_id, attacker_id, attacker_name, kind="mute", mins=10,
     if counter_nuke:
         play_frames(chat_id, nuke_frames(), 0.65, business=business)
     apply_supermute(chat_id, attacker_id, attacker_name, mins=mins, business=business)
+    shield_muted.add((chat_id, attacker_id))
 
 
 def play_nuke(chat_id, launcher_id, launcher_name, target_id, target_name,
@@ -6215,6 +6217,7 @@ def handle_callback(cq):
             answer_callback(cb_id, "🛡 Снять мут может только админ/владелец", alert=True)
             return
         muted.pop((chat_id, target), None)
+        shield_muted.discard((chat_id, target))
         save_muted()
         api_call("restrictChatMember", {"chat_id": chat_id, "user_id": target,
                                         "permissions": FULL_PERMS})
@@ -6957,9 +6960,11 @@ def handle_business_message(msg):
     if until and not counter_mute:
         if time.time() >= until:
             muted.pop((chat_id, uid), None)
+            shield_muted.discard((chat_id, uid))
             save_muted()
-        elif not restore_mode.get(chat_id):
-            # restore mode on = the mute is countered, nothing is deleted.
+        elif not restore_mode.get(chat_id) or (chat_id, uid) in shield_muted:
+            # restore mode on = the mute is countered, nothing is deleted —
+            # EXCEPT a shield supermute on the attacker, which always sticks.
             # (a self-nuke also lands the owner in `muted`, and his messages go too)
             api_call("deleteBusinessMessages",
                      {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
@@ -6999,11 +7004,14 @@ def handle_business_message(msg):
         return
     parts = text.split()
     addressed = "@" in parts[0]
-    if owner is not None and uid != owner and not addressed and not counter_mute:
+    cmd = parts[0].split("@")[0].lower().lstrip("/")
+    cmd = {"мут": "mute", "супермут": "supermute", "ядерка": "nuke"}.get(cmd, cmd)
+    # mute/nuke attempts on the owner always reach the shield, even unaddressed
+    is_attack = cmd in ("mute", "supermute", "nuke")
+    if owner is not None and uid != owner and not addressed and not counter_mute and not is_attack:
         return
     if uid and not user.get("is_bot"):
         touch_stats(uid)
-    cmd = parts[0].split("@")[0].lower().lstrip("/")
     arg = parts[1] if len(parts) > 1 else ""
     if cmd in ("start", "help", "secretary", "commands"):
         send_message(chat_id, BUSINESS_HELP, business=conn)
@@ -7017,6 +7025,7 @@ def handle_business_message(msg):
         return
     if cmd in ("antimuteme", "countermute"):
         had = muted.pop((chat_id, uid), None)
+        shield_muted.discard((chat_id, uid))
         save_muted()
         send_message(chat_id, "🛡 Мут снят." if had else "🛡 Ты и так не в муте.", business=conn)
         return
@@ -7159,6 +7168,7 @@ def handle_business_message(msg):
                          kb=[[btn("🔊 Снять мут", "unmute:%d" % target)]], business=conn)
         else:
             muted.pop((chat_id, target), None)
+            shield_muted.discard((chat_id, target))
             save_muted()
             send_message(chat_id, "🔊 Мут снят.", business=conn)
         return
