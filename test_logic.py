@@ -79,6 +79,48 @@ def test_maze3d():
     assert any(ch in view for ch in "█▓▒░"), "walls should be visible at start"
     text = bot.render_maze3d(sess)
     assert "3D Лабиринт" in text and "до выхода" in text
+    # details: key + coins/gems on the map, ghost, torches, lock on the exit
+    assert "key" in sess["m3d_items"].values()
+    assert list(sess["m3d_items"].values()).count("coin") == 6
+    assert sess["m3d_ghost"] and sess["m3d_torches"]
+    assert "Осталось" in text and "🪙" in text
+    sess["stage"] = "playing"
+    bot.sessions[1] = sess
+    try:
+        # exit is locked without the key
+        fx, fy = sess["fx"], sess["fy"]
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            if not sess["walls"][fy + dy][fx + dx]:
+                p["x"], p["y"] = fx + dx, fy + dy
+                p["dir"] = bot.DIRS.index((-dx, -dy))
+                break
+        p["has_key"] = False
+        before = (p["x"], p["y"])
+        bot.handle_callback({"id": "cb", "data": "m3d:fwd", "from": {"id": 1, "first_name": "Ann"},
+                             "message": {"message_id": 1, "chat": {"id": 1, "type": "private"}}})
+        assert (p["x"], p["y"]) == before  # locked door blocked the move
+        # coin pickup on the next open cell
+        p["x"], p["y"] = 1, 1
+        for di, (dx, dy) in enumerate(bot.DIRS):
+            if not sess["walls"][1 + dy][1 + dx]:
+                p["dir"] = di
+                sess["m3d_items"][(1 + dx, 1 + dy)] = "coin"
+                break
+        sess["m3d_ghost"] = [sess["w"] - 2, 1]
+        score0 = p["score"]
+        bot.handle_callback({"id": "cb", "data": "m3d:fwd", "from": {"id": 1, "first_name": "Ann"},
+                             "message": {"message_id": 1, "chat": {"id": 1, "type": "private"}}})
+        assert p["score"] >= score0 + 10
+        # ghost step catches an adjacent player (lose a heart, back to start)
+        for dx, dy in bot.DIRS:
+            if not sess["walls"][p["y"] + dy][p["x"] + dx]:
+                sess["m3d_ghost"] = [p["x"] + dx, p["y"] + dy]
+                break
+        hearts0 = p["hearts"]
+        caught = bot.m3d_ghost_step(sess)
+        assert p in caught and p["hearts"] == hearts0 - 1
+    finally:
+        bot.sessions.pop(1, None)
 
 
 def test_pacman():

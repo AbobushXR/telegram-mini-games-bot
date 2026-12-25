@@ -445,7 +445,7 @@ def make_player(user_id, name, idx):
         # reaction
         "react": None, "early": False,
         # pac-man
-        "spawn": (1, 1), "collected": "",
+        "spawn": (1, 1), "collected": "", "has_key": False,
     }
 
 
@@ -480,7 +480,7 @@ GAME_TITLES = {
     "g2048": ("2️⃣2️⃣ 2048", "Стрелками сливай одинаковые числа. Дойди до 2048!"),
     "tunnel": ("🕹 3D Тоннель", "Уклоняйся от блоков, летящих навстречу. У каждого 3 ❤️. Живучий выигрывает!"),
     "race": ("🏎 3D Гонка", "Дорога уходит вдаль: меняй полосу ⬅➡ и уклоняйся от препятствий. 3 ❤️. Кто продержится дольше?"),
-    "maze3d": ("👁 3D Лабиринт", "Вид от первого лица: ⬆ вперёд, ⬇ назад, ⬅➡ повернуться. Кто первым найдёт выход?"),
+    "maze3d": ("👁 3D Лабиринт", "Вид от первого лица: ⬆ вперёд, ⬇ назад, ⬅➡ повернуться. Собирай монеты 🪙, найди ключ 🔑 от выхода и убегай от призрака 👻!"),
 }
 
 GAME_ORDER = ["maze", "snail", "react", "snake", "ttt", "pacman", "hangman", "mines", "g2048",
@@ -656,6 +656,9 @@ def render_maze(sess):
 
 # ---------------------------------------------------------------- 3D MAZE (first person)
 
+M3D_ITEM_EMOJI = {"coin": "🪙", "gem": "💎", "key": "🔑"}
+
+
 def m3d_view(sess, p):
     walls, w, h = sess["walls"], sess["w"], sess["h"]
     cols, rows = 25, 9
@@ -664,12 +667,16 @@ def m3d_view(sess, p):
     angle = p["dir"] * (math.pi / 2)
     fov = math.pi / 2.2
     shades = "█▓▒░"
+    items = sess.get("m3d_items") or {}
+    torches = sess.get("m3d_torches") or set()
+    ghost = tuple(sess.get("m3d_ghost") or ())
     for col in range(cols):
         a = angle + (col - cols / 2) * fov / cols
         dx, dy = math.cos(a), math.sin(a)
         x, y = p["x"] + 0.5, p["y"] + 0.5
         dist = 0.0
         hit = False
+        billboard = None
         while dist < 9.0:
             x += dx * 0.1
             y += dy * 0.1
@@ -677,16 +684,62 @@ def m3d_view(sess, p):
             ix, iy = int(x), int(y)
             if ix < 0 or iy < 0 or ix >= w or iy >= h or walls[iy][ix]:
                 hit = True
+                if 0 <= ix < w and 0 <= iy < h and (ix, iy) in torches and billboard is None:
+                    billboard = ("🔥", dist)
                 break
+            if billboard is None:
+                if (ix, iy) == ghost:
+                    billboard = ("👻", dist)
+                elif (ix, iy) in items:
+                    billboard = (M3D_ITEM_EMOJI.get(items[(ix, iy)], "★"), dist)
+        if billboard is not None and billboard[1] < dist and 0 <= col < cols:
+            canvas[cy][col] = billboard[0]
         if not hit:
             continue
         hgt = max(1, min(rows, int(5.5 / (dist + 0.4))))
         shade = shades[0] if dist < 1.5 else shades[1] if dist < 3.5 else shades[2] if dist < 6 else shades[3]
         top = cy - hgt // 2
         for row in range(top, top + hgt):
-            if 0 <= row < rows:
+            if 0 <= row < rows and canvas[row][col] == " ":
                 canvas[row][col] = shade
+    # ceiling dust + floor speckles so the depth reads better
+    for row in range(rows):
+        for col in range(cols):
+            if canvas[row][col] != " ":
+                continue
+            if row < cy and (col * 3 + row * 7) % 11 == 0:
+                canvas[row][col] = "·"
+            elif row > cy and (col + row) % 3 == 0:
+                canvas[row][col] = "·"
     return "\n".join("".join(r) for r in canvas)
+
+
+def m3d_ghost_step(sess):
+    """The ghost takes one step toward the nearest player after each move."""
+    ghost = sess.get("m3d_ghost")
+    if not ghost:
+        return []
+    alive = [p for p in sess["players"].values() if p["alive"]]
+    if not alive:
+        return []
+    gx, gy = ghost
+    options = [(gx, gy)] + [(gx + dx, gy + dy) for dx, dy in DIRS
+                            if not sess["walls"][gy + dy][gx + dx]]
+    random.shuffle(options)
+    dist_maps = [maze_distances(sess["walls"], sess["w"], sess["h"], p["x"], p["y"]) for p in alive]
+    best = min(options, key=lambda c: min(dm[c[1]][c[0]] for dm in dist_maps))
+    ghost[0], ghost[1] = best
+    caught = []
+    for p in alive:
+        if p["x"] == ghost[0] and p["y"] == ghost[1]:
+            p["hearts"] -= 1
+            if p["hearts"] <= 0:
+                p["alive"] = False
+                p["death_tick"] = p["moves"]
+            else:
+                p["x"], p["y"], p["dir"] = 1, 1, 0
+            caught.append(p)
+    return caught
 
 
 def render_maze3d(sess):
@@ -694,16 +747,23 @@ def render_maze3d(sess):
     viewer = sess["players"].get(sess.get("viewer")) or players[0]
     view = m3d_view(sess, viewer)
     elapsed = time.time() - sess["start_time"] if sess["start_time"] else 0
-    ranked = sorted(players, key=lambda p: sess["dist"][p["y"]][p["x"]])
+    ranked = sorted(players, key=lambda p: (not p.get("has_key"), sess["dist"][p["y"]][p["x"]],
+                                            -p["score"], p["moves"]))
+    items = sess.get("m3d_items") or {}
+    leftovers = "🪙×%d 💎×%d %s" % (list(items.values()).count("coin"),
+                                   list(items.values()).count("gem"),
+                                   "🔑 на месте" if "key" in items.values() else "🔑 у кого-то из вас")
     rank_lines = []
     for p in ranked:
         d = sess["dist"][p["y"]][p["x"]]
-        rank_lines.append("%s %s %s — до выхода: %s" %
+        hearts = "❤️" * max(0, p["hearts"]) if p["alive"] else "💀"
+        rank_lines.append("%s %s %s — до выхода: %s, очков: %d %s %s" %
                           (p["emoji"], html.escape(p["name"]), p["letter"],
-                           d if d < 10 ** 9 else "?"))
-    return ("<b>👁 3D Лабиринт</b>  ⏱ %.0f c\nВид от %s %s:\n<pre>%s</pre>\n%s" %
+                           d if d < 10 ** 9 else "?", p["score"],
+                           "🔑" if p.get("has_key") else "", hearts))
+    return ("<b>👁 3D Лабиринт</b>  ⏱ %.0f c\nВид от %s %s:\n<pre>%s</pre>\nОсталось: %s\n%s" %
             (elapsed, viewer["emoji"], html.escape(viewer["name"]),
-             html.escape(view), "\n".join(rank_lines)))
+             html.escape(view), leftovers, "\n".join(rank_lines)))
 
 
 # ---------------------------------------------------------------- SNAIL
@@ -1335,7 +1395,9 @@ def ttt_bot_move(sess):
 
 RANKING = {
     "maze": lambda s: sorted(s["players"].values(), key=lambda p: (s["dist"][p["y"]][p["x"]], p["moves"])),
-    "maze3d": lambda s: sorted(s["players"].values(), key=lambda p: (s["dist"][p["y"]][p["x"]], p["moves"])),
+    "maze3d": lambda s: sorted(s["players"].values(),
+                               key=lambda p: (not p.get("has_key"), s["dist"][p["y"]][p["x"]],
+                                              -p["score"], p["moves"])),
     "snail": lambda s: sorted(s["players"].values(), key=lambda p: (-p["pos"], -p["taps"])),
     "tunnel": tunnel_ranking,
     "race": lambda s: sorted(s["players"].values(),
@@ -1527,12 +1589,32 @@ def prepare_game(sess):
         p["body"], p["sdir"], p["score"] = [], (1, 0), 0
         p["react"], p["early"] = None, False
         p["collected"] = ""
+        p["has_key"] = False
     if g in ("maze", "maze3d"):
         w, h = (MAZE_W, MAZE_H) if g == "maze" else (M3D_W, M3D_H)
         sess["walls"] = gen_maze(w, h)
         sess["w"], sess["h"] = w, h
         sess["fx"], sess["fy"] = w - 2, h - 2
         sess["dist"] = maze_distances(sess["walls"], w, h, sess["fx"], sess["fy"])
+        if g == "maze3d":
+            open_cells = [(x, y) for y in range(1, h - 1) for x in range(1, w - 1)
+                          if not sess["walls"][y][x] and (x, y) not in ((1, 1), (w - 2, h - 2))]
+            from_start = maze_distances(sess["walls"], w, h, 1, 1)
+            key_cell = max(open_cells, key=lambda c: from_start[c[1]][c[0]])
+            pool = [c for c in open_cells if c != key_cell]
+            random.shuffle(pool)
+            items = {key_cell: "key"}
+            for c in pool[:6]:
+                items[c] = "coin"
+            for c in pool[6:8]:
+                items[c] = "gem"
+            sess["m3d_items"] = items
+            ghost_cell = max(open_cells, key=lambda c: from_start[c[1]][c[0]] + random.random())
+            sess["m3d_ghost"] = [ghost_cell[0], ghost_cell[1]]
+            torch_pool = [(x, y) for y in range(1, h - 1) for x in range(1, w - 1)
+                          if sess["walls"][y][x] and any(
+                              not sess["walls"][y + dy][x + dx] for dx, dy in DIRS)]
+            sess["m3d_torches"] = set(random.sample(torch_pool, min(14, len(torch_pool))))
     elif g == "pacman":
         sess["walls"] = pm_new_maze()
         sess["w"], sess["h"] = PM_W, PM_H
@@ -2551,7 +2633,7 @@ def voices_text():
         lines.append("• <code>/%s</code> %s (%s, %s, %s)" % (cmd, label, v, rate, pitch))
         seen.add(cmd)
     lines.append("\n🎭 <b>Персонажи</b> (похожие мультяшные голоса):")
-    for c in ("spongebob", "patrick", "squidward", "robot", "grandpa", "kid"):
+    for c in CHAR_VOICES:
         lines.append("• <code>/voice_%s текст</code>" % c)
     lines.append("\n🎤 Своим голосом: ответь <code>/myvoice</code> на голосовое "
                  "(пресеты: deep, chipmunk, robot, echo).")
@@ -2581,15 +2663,55 @@ def make_tts_audio(text, path, voice, rate="+0%", pitch="+0Hz"):
 
 
 CHAR_VOICES = {  # character-style voices: base TTS + ffmpeg pitch/tempo shaping
-    "spongebob": ("m", "aresample=44100,asetrate=44100*1.45,aresample=44100,atempo=0.69,vibrato=f=6:d=0.3"),
-    "patrick": ("m", "aresample=44100,asetrate=44100*0.7,aresample=44100,atempo=1.43,lowpass=f=2500"),
-    "squidward": ("m", "aresample=44100,asetrate=44100*0.9,aresample=44100,atempo=1.11,"
-                      "equalizer=f=1200:width_type=o:width=2:g=8"),
-    "robot": ("m", "vibrato=f=25:d=0.6,chorus=0.5:0.9:55:0.4:0.25:2,lowpass=f=3000"),
-    "grandpa": ("m", "aresample=44100,asetrate=44100*0.8,aresample=44100,atempo=1.25,"
-                    "vibrato=f=5:d=0.4,lowpass=f=2800"),
-    "kid": ("f", "aresample=44100,asetrate=44100*1.6,aresample=44100,atempo=0.63"),
+    "spongebob": ("m", "aresample=44100,asetrate=44100*1.34,aresample=44100,atempo=0.75,"
+                      "vibrato=f=5:d=0.22,highpass=f=120"),
+    "patrick": ("m", "aresample=44100,asetrate=44100*0.78,aresample=44100,atempo=1.28,"
+                    "lowpass=f=2800,acompressor=threshold=0.1:ratio=3"),
+    "squidward": ("m", "aresample=44100,asetrate=44100*0.95,aresample=44100,atempo=1.05,"
+                      "equalizer=f=1400:width_type=o:width=2:g=7,chorus=0.5:0.8:50:0.4:0.2:1"),
+    "robot": ("m", "vibrato=f=22:d=0.5,chorus=0.5:0.9:55:0.4:0.25:2,lowpass=f=3000"),
+    "grandpa": ("m", "aresample=44100,asetrate=44100*0.82,aresample=44100,atempo=1.22,"
+                    "vibrato=f=6:d=0.5,lowpass=f=2800"),
+    "kid": ("f", "aresample=44100,asetrate=44100*1.45,aresample=44100,atempo=0.69"),
+    "wizard": ("f", "aresample=44100,asetrate=44100*1.18,aresample=44100,atempo=0.85,"
+                   "equalizer=f=3000:width_type=o:width=2:g=4"),
+    "hero": ("m", "aresample=44100,asetrate=44100*0.92,aresample=44100,atempo=1.09,"
+                 "equalizer=f=200:width_type=o:width=1.5:g=5"),
+    "villain": ("m", "aresample=44100,asetrate=44100*0.72,aresample=44100,atempo=1.39,"
+                    "lowpass=f=2200,aecho=0.8:0.6:70:0.3"),
+    "pirate": ("m", "aresample=44100,asetrate=44100*0.84,aresample=44100,atempo=1.19,"
+                    "equalizer=f=150:width_type=o:width=2:g=6,lowpass=f=3200"),
+    "princess": ("f", "aresample=44100,asetrate=44100*1.22,aresample=44100,atempo=0.82,"
+                      "equalizer=f=4000:width_type=o:width=2:g=4"),
 }
+CHAR_NAMES = {"spongebob": "Спанч Боб", "patrick": "Патрик", "squidward": "Сквидвард",
+              "robot": "робот", "grandpa": "дедушка", "kid": "ребёнок",
+              "wizard": "юный волшебник", "hero": "герой", "villain": "злодей",
+              "pirate": "пират", "princess": "принцесса"}
+CHAR_KEYWORDS = [
+    ("spongebob", ("спанч", "sponge", "губка боб")),
+    ("patrick", ("патрик", "patrick")),
+    ("squidward", ("сквидвард", "squidward")),
+    ("robot", ("робот", "robot", "киборг", "терминатор")),
+    ("grandpa", ("дед", "старик", "grandpa")),
+    ("wizard", ("гарри", "harry", "поттер", "волшебник", "wizard", "маг", "чародей", "колдун")),
+    ("hero", ("герой", "богатырь", "рыцарь", "супергерой", "hero")),
+    ("villain", ("злодей", "злой", "voldemort", "волдеморт", "гоблин", "тролль", "монстр")),
+    ("pirate", ("пират", "pirates", "капитан", "матрос", "корсар")),
+    ("princess", ("принцесса", "королева", "фея", "русалка", "princess")),
+    ("kid", ("ребёнок", "ребенок", "малыш", "kid", "мальчик", "девочка")),
+]
+
+
+def detect_character(text):
+    """Pick a character voice from the description / narration text."""
+    low = (text or "").lower()
+    for key, words in CHAR_KEYWORDS:
+        if any(w in low for w in words):
+            return key
+    return None
+
+
 CHAR_VOICE_CMDS = {}
 for _c in CHAR_VOICES:
     CHAR_VOICE_CMDS["voice_" + _c] = _c
@@ -2921,6 +3043,8 @@ def finish_slideshow_media(chat_id, tmp, paths, kinds, text, business=None,
     audio_path = None
     total = 0.0
     if text:
+        if voice is None:  # auto-pick a character voice if the text is about one
+            voice = detect_character(text)
         apath = os.path.join(tmp, "voice.mp3")
         if make_any_tts(text[:1000], apath, voice):
             audio_path = apath
@@ -3150,11 +3274,14 @@ def generate_real_video(prompt, out_path, status_cb=None, image_path=None):
     return False
 
 
-def auto_video_narration(visual_prompt):
+def auto_video_narration(visual_prompt, voice_key=None):
     """A short Russian voice-over line written by the neural net for the video."""
+    persona = ""
+    if voice_key in CHAR_NAMES:
+        persona = " от лица персонажа — %s — весело и с характером" % CHAR_NAMES[voice_key]
     try:
-        text = ai_reply("Напиши короткую озвучку на русском (1–2 предложения) для видео: "
-                        + visual_prompt + ". Только текст озвучки, без кавычек.")
+        text = ai_reply("Напиши короткую озвучку на русском (1–2 предложения%s) для видео: %s. "
+                        "Только текст озвучки, без кавычек." % (persona, visual_prompt))
         if text:
             return text.strip().strip('"').strip()[:300] or None
     except Exception as e:
@@ -3174,12 +3301,17 @@ def process_ai_video(chat_id, msg, prompt, business=None):
     try:
         visual_prompt, narration_text = split_video_prompt(prompt)
         voice_key, narration_text = parse_voice_prefix(narration_text) if narration_text else (None, None)
+        if voice_key is None:  # auto-pick the character's voice from the description
+            voice_key = detect_character(visual_prompt)
         # photo of a character (attached / replied / last in chat) -> goes into the video
         first_media = find_media(msg, chat_id, want_photo=True)
         photo_path = download_telegram_media(first_media, tmp, "character.jpg") if first_media else None
         if not narration_text:  # no "| текст" given -> the neural net writes the voice-over
-            set_status("✍️ Придумываю озвучку…")
-            narration_text = auto_video_narration(visual_prompt)
+            set_status("✍️ Придумываю озвучку…"
+                       + (" (%s)" % CHAR_NAMES[voice_key] if voice_key in CHAR_NAMES else ""))
+            narration_text = auto_video_narration(visual_prompt, voice_key)
+        if voice_key is None:
+            voice_key = detect_character(narration_text)
         if any(os.environ.get(k, "").strip() for k in
                ("ZHIPU_API_KEY", "REPLICATE_API_TOKEN", "AGNES_API_KEY")):
             set_status("🎬 Генерирую настоящее видео (нейросеть)…"
@@ -3286,6 +3418,8 @@ def process_animate(chat_id, msg, text, business=None):
         audio_path, dur = None, 5.0
         if text:
             voice_key, text = parse_voice_prefix(text)
+            if voice_key is None:
+                voice_key = detect_character(text)
             apath = os.path.join(tmp, "voice.mp3")
             if make_any_tts(text[:1000], apath, voice_key):
                 audio_path = apath
@@ -5525,11 +5659,19 @@ def handle_callback(cq):
             update_message(sess)
 
         elif sess["game"] == "maze3d" and data.startswith("m3d:"):
+            if not p["alive"]:
+                answer_callback(cb_id, "💀 Ты выбыл", alert=True)
+                return
             d = data.split(":", 1)[1]
+            sess["viewer"] = uid
             if d == "left":
                 p["dir"] = (p["dir"] - 1) % 4
+                answer_callback(cb_id)
+                update_message(sess)
             elif d == "right":
                 p["dir"] = (p["dir"] + 1) % 4
+                answer_callback(cb_id)
+                update_message(sess)
             else:
                 dx, dy = DIRS[p["dir"]]
                 if d == "back":
@@ -5538,16 +5680,43 @@ def handle_callback(cq):
                 if not (0 <= nx < sess["w"] and 0 <= ny < sess["h"]) or sess["walls"][ny][nx]:
                     answer_callback(cb_id, "🧱 Стена!")
                     return
+                if (nx, ny) == (sess["fx"], sess["fy"]) and not p.get("has_key"):
+                    answer_callback(cb_id, "🔒 Выход заперт! Найди ключ 🔑", alert=True)
+                    return
                 p["x"], p["y"] = nx, ny
                 p["moves"] += 1
-            sess["viewer"] = uid
-            if p["x"] == sess["fx"] and p["y"] == sess["fy"]:
-                sess["winner"] = p
-                finish_game(sess)
-                answer_callback(cb_id, "🏆 %s нашёл выход!" % p["name"])
-            else:
-                answer_callback(cb_id)
-                update_message(sess)
+                toast = None
+                item = (sess.get("m3d_items") or {}).pop((nx, ny), None)
+                if item == "coin":
+                    p["score"] += 10
+                    toast = "🪙 +10"
+                elif item == "gem":
+                    p["score"] += 50
+                    toast = "💎 +50"
+                elif item == "key":
+                    p["has_key"] = True
+                    toast = "🔑 Ключ от выхода!"
+                if (nx, ny) == (sess["fx"], sess["fy"]):
+                    sess["winner"] = p
+                    finish_game(sess)
+                    answer_callback(cb_id, "🏆 %s нашёл выход!" % p["name"])
+                    return
+                caught = m3d_ghost_step(sess)
+                if caught and not any(pl["alive"] for pl in sess["players"].values()):
+                    finish_game(sess)
+                    answer_callback(cb_id, "👻 Призрак переловил всех!")
+                    return
+                if caught:
+                    victim = p if p in caught else caught[0]
+                    answer_callback(cb_id, "👻 Призрак поймал %s! ❤️ осталось: %d" %
+                                    (victim["name"], max(0, victim["hearts"])), alert=True)
+                    update_message(sess, force=True)
+                elif toast:
+                    answer_callback(cb_id, toast)
+                    update_message(sess, force=True)
+                else:
+                    answer_callback(cb_id)
+                    update_message(sess)
 
         elif sess["game"] == "pacman" and data.startswith("pm:"):
             if not p["alive"]:
