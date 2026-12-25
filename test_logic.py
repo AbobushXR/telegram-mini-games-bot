@@ -1190,6 +1190,90 @@ def test_smerte():
         bot.shield_muted.clear()
 
 
+def test_auto_reply_nuke():
+    # plain reply by the owner (no command) -> automatic nuke + supermute on the author
+    bot.muted.clear()
+    bot.shield_muted.clear()
+    orig = (bot.api_call, bot.send_message, bot.play_frames, bot.business_owner)
+    sent = []
+    api_methods = []
+    bot.api_call = lambda *a, **k: api_methods.append(a[0] if a else "") or {"status": "member"}
+    bot.send_message = lambda chat_id, text, kb=None, business=None: sent.append(text) or True
+    bot.play_frames = lambda *a, **k: True
+    old_dev = bot.DEV_ID
+    try:
+        bot.DEV_ID = 8847753379
+        bot.business_owner = lambda conn: 77
+        bot.restore_mode[10] = True  # even with restore on, the nuke supermute sticks
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 1,
+             "from": {"id": 77, "first_name": "Me"}, "text": "ответил тебе",
+             "reply_to_message": {"from": {"id": 99, "first_name": "Bob", "username": "bob"},
+                                  "text": "привет"}})
+        for _ in range(60):
+            if (10, 99) in bot.muted and any("СУПЕРМУТ" in t for t in sent):
+                break
+            time.sleep(0.05)
+        assert (10, 99) in bot.muted and (10, 99) in bot.shield_muted
+        assert any("СУПЕРМУТ" in t for t in sent)
+        # the nuked contact's next messages get deleted despite restore mode
+        api_methods.clear()
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 2,
+             "from": {"id": 99, "first_name": "Bob"}, "text": "ещё пишу"})
+        assert "deleteBusinessMessages" in api_methods
+        # explicit /nuke reply also sticks in restore mode now
+        bot.muted.pop((10, 99), None)
+        bot.shield_muted.discard((10, 99))
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 3,
+             "from": {"id": 77, "first_name": "Me"}, "text": "/nuke",
+             "reply_to_message": {"from": {"id": 99, "first_name": "Bob"}, "text": "привет"}})
+        for _ in range(60):
+            if (10, 99) in bot.muted:
+                break
+            time.sleep(0.05)
+        assert (10, 99) in bot.muted and (10, 99) in bot.shield_muted
+        # contact replying to the owner triggers nothing; owner replying to
+        # himself or to a bot triggers nothing either
+        bot.muted.clear()
+        bot.shield_muted.clear()
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 4,
+             "from": {"id": 99, "first_name": "Bob"}, "text": "мой ответ",
+             "reply_to_message": {"from": {"id": 77, "first_name": "Me"}, "text": "x"}})
+        assert (10, 77) not in bot.muted
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 5,
+             "from": {"id": 77, "first_name": "Me"}, "text": "сам себе",
+             "reply_to_message": {"from": {"id": 77, "first_name": "Me"}, "text": "x"}})
+        assert (10, 77) not in bot.muted
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 6,
+             "from": {"id": 77, "first_name": "Me"}, "text": "боту",
+             "reply_to_message": {"from": {"id": 555, "first_name": "Bot", "is_bot": True},
+                                  "text": "x"}})
+        assert (10, 555) not in bot.muted
+        # group helper: developer's reply nukes the author; no re-trigger while muted
+        assert bot.maybe_auto_reply_nuke(
+            -5, 8847753379, "Owner",
+            {"reply_to_message": {"from": {"id": 42, "first_name": "Vic", "username": "vic"}}})
+        for _ in range(60):
+            if (-5, 42) in bot.muted:
+                break
+            time.sleep(0.05)
+        assert (-5, 42) in bot.muted
+        assert not bot.maybe_auto_reply_nuke(
+            -5, 8847753379, "Owner",
+            {"reply_to_message": {"from": {"id": 42, "first_name": "Vic"}}})
+    finally:
+        (bot.api_call, bot.send_message, bot.play_frames, bot.business_owner) = orig
+        bot.DEV_ID = old_dev
+        bot.restore_mode.pop(10, None)
+        bot.muted.clear()
+        bot.shield_muted.clear()
+
+
 def test_nuke_animation():
     frames = bot.nuke_frames()
     assert frames[0].startswith("☢️") and "БУМ" in frames[-1]
@@ -1573,6 +1657,7 @@ if __name__ == "__main__":
     test_erase_user_data(); print("erase user data OK")
     test_owner_shield(); print("owner shield OK")
     test_smerte(); print("smerte OK")
+    test_auto_reply_nuke(); print("auto reply nuke OK")
     test_nuke_animation(); print("nuke OK")
     test_geo360_page(); print("geo360 page OK")
     test_geo_chat_and_unmute_button(); print("geo chat + unmute button OK")

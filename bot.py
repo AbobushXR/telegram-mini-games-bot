@@ -76,7 +76,7 @@ matnice = {}              # chat_id -> True when bad words are answered nicely
 mat_warned = {}           # (chat_id, user_id) -> ts of last warning
 antimute = {}             # chat_id -> set(user_ids) that get auto-unmuted
 shield_disabled = set()   # business chat_ids where the owner shield is turned off
-shield_muted = set()      # (chat_id, user_id) supermuted BY the shield: restore-mode must not spare them
+shield_muted = set()      # hard supermutes (shield/nuke): restore-mode must not spare them
 autoantimute_disabled = set()  # chat_ids where automatic owner anti-mute is off
 smerte_chats = set()      # chat_ids where ☠️ С.М.Е.Р.Т. (absolute owner protection) is on
 warns = {}                # (chat_id, user_id) -> count (3 = auto-mute)
@@ -2185,6 +2185,7 @@ TOOLS_TEXT = (
     "<code>/myvoice deep</code> — обработать своё голосовое (deep/chipmunk/robot/echo)\n"
     "<code>/shakal</code> — «шакал» для видео: пришли видео и выбери уровень кнопкой\n"
     "<code>/nuke</code> — ядерная анимация + автоматический супермут (по умолчанию 10 мин)\n"
+    "💥 Обычный ответ разработчика на чужое сообщение — тоже автоматически ядерка + супермут автору\n"
     "<code>/hack текст</code> — «взлом»: символы превращаются в текст\n"
     "<code>/magic текст</code> — магия из сердца\n"
     "<code>/loading текст</code> — загрузка с прогресс-баром\n"
@@ -4798,6 +4799,7 @@ def apply_supermute(chat_id, target_id, target_name, mins=10, business=None):
             return False
     until = int(time.time()) + max(1, int(mins)) * 60
     muted[(chat_id, target_id)] = until
+    shield_muted.add((chat_id, target_id))  # nuke supermute sticks even in restore mode
     save_muted()
     if chat_id < 0 and not business:
         api_call("restrictChatMember", {"chat_id": chat_id, "user_id": target_id,
@@ -4899,6 +4901,25 @@ def nuke_target(chat_id, uid, name, msg):
         return tid, tname
     uname = (msg.get("from") or {}).get("username")
     return uid, ("@" + uname) if uname else name
+
+
+def maybe_auto_reply_nuke(chat_id, uid, name, msg, business=None):
+    """Automatic reply strike: the owner's plain reply to somebody's message
+    nukes that author (explosion + supermute) — no command needed. Callers gate
+    this to the owner/developer; already-muted, self and bot authors are skipped."""
+    rt = msg.get("reply_to_message") or {}
+    author = rt.get("from") or {}
+    tid = author.get("id")
+    if not tid or tid == uid or author.get("is_bot"):
+        return False
+    until = muted.get((chat_id, tid))
+    if until and until > time.time():
+        return False
+    tname = ("@" + author["username"]) if author.get("username") else (author.get("first_name") or "цель")
+    shield_muted.add((chat_id, tid))  # sticks even in restore mode
+    threading.Thread(target=play_nuke, args=(chat_id, uid, name, tid, tname, 10, business),
+                     daemon=True).start()
+    return True
 
 
 def take_pending_effect(chat_id, uid):
@@ -6008,6 +6029,10 @@ def handle_message(msg):
         eff = take_pending_effect(chat_id, uid)  # text typed after pressing an effect button
         if eff:
             run_effect(chat_id, eff, text[:80])
+            return
+        # automatic reply strike: developer's plain reply nukes the author
+        if uid == DEV_ID and text and maybe_auto_reply_nuke(chat_id, uid, name, msg):
+            return
         return
     parts = text.split()
     cmd = normalize_cmd(parts[0])
@@ -6872,7 +6897,8 @@ BUSINESS_HELP = (
     "/mute 10 — ответь на сообщение: его сообщения удаляются\n"
     "/unmute /muted /antimuteme /matnice on|off\n"
     "/antimute on|off — возвращать только ваши удалённые сообщения в этой переписке\n"
-    "/s_m_e_r_t (или /с.м.е.р.т) — ☠️ С.М.Е.Р.Т.: абсолютная защита владельца; /s_m_e_r_t off — выключить\n\n"
+    "/s_m_e_r_t (или /с.м.е.р.т) — ☠️ С.М.Е.Р.Т.: абсолютная защита владельца; /s_m_e_r_t off — выключить\n"
+    "/nuke ответом на сообщение — ядерка + супермут; обычный ответ владельца на сообщение собеседника — автоматически то же самое\n\n"
     "Игры с кнопками и модерация — в личке со мной (@MySuperGame2026_bot) или в группе.\n"
     "Отвечаю на команды владельца аккаунта или на команды вида <code>/ping@MySuperGame2026_bot</code>."
 )
@@ -7058,6 +7084,10 @@ def handle_business_message(msg):
         eff = take_pending_effect(chat_id, uid)
         if eff:
             run_effect(chat_id, eff, text[:80], conn)
+            return
+        # automatic reply strike: owner's plain reply nukes the contact
+        if owner is not None and uid == owner and text and \
+                maybe_auto_reply_nuke(chat_id, uid, name, msg, business=conn):
             return
         if has_mat(text):
             if mat_filter.get(chat_id):  # delete in the conversation
