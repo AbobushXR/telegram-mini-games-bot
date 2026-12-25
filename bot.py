@@ -478,6 +478,7 @@ GAME_TITLES = {
     "pacman": ("🎮 Пакман", "Ходи по карте стрелками, собирай буквы своего текста и убегай от призрака G. Кто съест больше букв?"),
     "hangman": ("🔤 Виселица", "Угадывайте слово по буквам кнопками. 6 ошибок — и слово прячется."),
     "mines": ("💣 Сапёр", "Открывай клетки кнопками и не попади на мину. Все безопасные клетки — победа!"),
+    "spyfall": ("🕵️ Шпион", "У всех своя роль и место — у шпиона нет. Роль видна только тебе (кнопка «Моя роль»). Минимум 3 игрока!"),
     "g2048": ("2️⃣2️⃣ 2048", "Стрелками сливай одинаковые числа. Дойди до 2048!"),
     "tunnel": ("🕹 3D Тоннель", "Уклоняйся от блоков, летящих навстречу. У каждого 3 ❤️. Живучий выигрывает!"),
     "race": ("🏎 3D Гонка", "Дорога уходит вдаль: меняй полосу ⬅➡ и уклоняйся от препятствий. 3 ❤️. Кто продержится дольше?"),
@@ -485,7 +486,7 @@ GAME_TITLES = {
 }
 
 GAME_ORDER = ["maze", "snail", "react", "snake", "ttt", "pacman", "hangman", "mines", "g2048",
-              "tunnel", "race", "maze3d"]
+              "spyfall", "tunnel", "race", "maze3d"]
 THREE_D_GAMES = ("tunnel", "race", "maze3d")
 
 
@@ -588,6 +589,19 @@ def playing_keyboard(sess):
         return mines_keyboard(sess)
     if g == "g2048":
         return arrows_kb("g2048")
+    if g == "spyfall":
+        if sess.get("spy_phase") == "vote":
+            players = list(sess["players"].values())
+            rows = []
+            for i in range(0, len(players), 2):
+                rows.append([btn("🗳 %s" % p["name"][:18], "spyballot:%d" % p["id"])
+                             for p in players[i:i + 2]])
+            rows.append([btn("❌ Отмена", "cancel")])
+            return kb(rows)
+        return kb([
+            [btn("👀 Моя роль", "spyrole"), btn("🗳 Голосование", "spyvote")],
+            [btn("❌ Отмена", "cancel")],
+        ])
     if g == "react":
         return kb([[btn("⚡ ЖМИ!", "react:tap")], [btn("❌ Отмена", "cancel")]])
     return ttt_keyboard(sess)
@@ -1290,6 +1304,64 @@ def render_g2048(sess):
             (html.escape("\n".join(rows)), "\n".join(lines)))
 
 
+# ---------------------------------------------------------------- SPYFALL
+
+SPY_LOCATIONS = {
+    "Пляж": ["Спасатель", "Турист", "Продавец мороженого", "Сёрфингист", "Фотограф", "Ребёнок с ведёрком"],
+    "Школа": ["Учитель", "Ученик", "Директор", "Повар столовой", "Библиотекарь", "Уборщица"],
+    "Самолёт": ["Пилот", "Стюардесса", "Пассажир у окна", "Пассажир с книжкой", "Бортинженер"],
+    "Больница": ["Врач", "Медсестра", "Пациент", "Хирург", "Регистратор", "Санитар"],
+    "Космическая станция": ["Командир", "Пилот", "Инженер", "Врач", "Учёный", "Повар"],
+    "Ресторан": ["Официант", "Шеф-повар", "Посетитель", "Бармен", "Метрдотель", "Посудомойщик"],
+    "Поезд": ["Машинист", "Проводник", "Пассажир", "Контролёр", "Продавец чая"],
+    "Полицейский участок": ["Сыщик", "Начальник", "Дежурный", "Адвокат", "Свидетель"],
+    "Театр": ["Актёр", "Режиссёр", "Звуковик", "Костюмер", "Зритель"],
+    "Ферма": ["Фермер", "Ветеринар", "Доярка", "Тракторист", "Пчеловод"],
+}
+
+
+def render_spyfall(sess):
+    players = list(sess["players"].values())
+    lines = ["<b>🕵️ Шпион</b>"]
+    if sess["stage"] == "finished":
+        roles = sess.get("spy_roles") or {}
+        for p in players:
+            r = roles.get(p["id"]) or {}
+            tag = "ШПИОН" if r.get("spy") else "%s — %s" % (r.get("loc", "?"), r.get("role", "?"))
+            lines.append("%s %s %s — <b>%s</b>" % (p["emoji"], html.escape(p["name"]), p["letter"], html.escape(tag)))
+        return "\n".join(lines)
+    if sess.get("spy_phase") == "vote":
+        voted = len(sess.get("spy_votes") or {})
+        lines.append("🗳 Голосование идёт: проголосовало %d/%d" % (voted, len(players)))
+        lines.append("Нажимай на имя того, кто шпион!")
+    else:
+        lines.append("💬 Обсуждайте и задавайте вопросы. Шпион не знает, где вы!")
+        lines.append("👀 Свою роль видишь только ты — кнопкой ниже.")
+    lines.append("\nИгроки: " + ", ".join("%s %s" % (p["emoji"], html.escape(p["name"])) for p in players))
+    return "\n".join(lines)
+
+
+def spy_resolve(sess):
+    votes = sess.get("spy_votes") or {}
+    tally = {}
+    for target in votes.values():
+        tally[target] = tally.get(target, 0) + 1
+    accused = max(tally, key=lambda u: tally[u]) if tally else None
+    spy_uid = sess.get("spy_spy")
+    players = sess["players"]
+    spy_p = players.get(spy_uid)
+    if accused == spy_uid:
+        sess["winner"] = next((p for p in players.values() if p["id"] != spy_uid), None)
+        sess["spy_result"] = "🏆 Шпиона поймали! Им был %s %s! Место: <b>%s</b>" % (
+            spy_p["emoji"] if spy_p else "", html.escape(spy_p["name"]) if spy_p else "?", sess.get("spy_location", "?"))
+    else:
+        sess["winner"] = spy_p
+        accused_p = players.get(accused)
+        sess["spy_result"] = "🕵️ Шпион %s %s не пойман! Вы обвинили %s. Место: <b>%s</b>" % (
+            spy_p["emoji"] if spy_p else "", html.escape(spy_p["name"]) if spy_p else "?",
+            html.escape(accused_p["name"]) if accused_p else "никого", sess.get("spy_location", "?"))
+
+
 # ---------------------------------------------------------------- REACTION
 
 def render_react(sess):
@@ -1445,6 +1517,7 @@ RANKING = {
     "hangman": lambda s: list(s["players"].values()),
     "mines": lambda s: list(s["players"].values()),
     "g2048": lambda s: sorted(s["players"].values(), key=lambda p: -p["score"]),
+    "spyfall": lambda s: list(s["players"].values()),
     "react": react_ranking,
     "ttt": lambda s: list(s["players"].values()),
 }
@@ -1472,6 +1545,8 @@ def render_playing(sess):
         return render_mines(sess), playing_keyboard(sess)
     if g == "g2048":
         return render_g2048(sess), playing_keyboard(sess)
+    if g == "spyfall":
+        return render_spyfall(sess), playing_keyboard(sess)
     if g == "react":
         return render_react(sess), playing_keyboard(sess)
     return render_ttt(sess), playing_keyboard(sess)
@@ -1479,7 +1554,9 @@ def render_playing(sess):
 
 def render_finished(sess, winner):
     text, _ = render_playing(sess)
-    if sess.get("hg_result") or sess.get("ms_result"):
+    if sess.get("spy_result"):
+        head = sess["spy_result"]
+    elif sess.get("hg_result") or sess.get("ms_result"):
         head = sess.get("hg_result") or sess.get("ms_result")
     elif sess["game"] == "ttt" and sess.get("ttt_result"):
         head = sess["ttt_result"]
@@ -1687,6 +1764,26 @@ def prepare_game(sess):
         sess["board2048"] = [[0] * 4 for _ in range(4)]
         spawn2048(sess["board2048"])
         spawn2048(sess["board2048"])
+    elif g == "spyfall":
+        loc_name, loc_roles = random.choice(list(SPY_LOCATIONS.items()))
+        plist = list(sess["players"].values())
+        spy_p = random.choice(plist)
+        shuffled = loc_roles[:]
+        random.shuffle(shuffled)
+        sess["spy_location"] = loc_name
+        sess["spy_spy"] = spy_p["id"]
+        sess["spy_phase"] = "discuss"
+        sess["spy_votes"] = {}
+        sess["spy_result"] = None
+        sess["spy_roles"] = {}
+        ri = 0
+        for p in plist:
+            if p["id"] == spy_p["id"]:
+                sess["spy_roles"][p["id"]] = {"loc": loc_name, "role": "Шпион", "spy": True}
+            else:
+                sess["spy_roles"][p["id"]] = {"loc": loc_name,
+                                              "role": shuffled[ri % len(shuffled)], "spy": False}
+                ri += 1
     elif g == "snake":
         occupied = set()
         for p in sess["players"].values():
@@ -1913,6 +2010,7 @@ def menu_keyboard():
         [btn("🎯 Реакция", "game:react"), btn("🐍 Змейка", "game:snake")],
         [btn("⭕ Крестики-нолики", "game:ttt"), btn("🎮 Пакман", "game:pacman")],
         [btn("🔤 Виселица", "game:hangman"), btn("💣 Сапёр", "game:mines"), btn("2️⃣ 2048", "game:g2048")],
+        [btn("🕵️ Шпион", "game:spyfall")],
         [btn("── 3D игры ──", "noop")],
         [btn("🕹 3D Тоннель", "game:tunnel"), btn("🏎 3D Гонка", "game:race")],
         [btn("👁 3D Лабиринт", "game:maze3d")],
@@ -1947,6 +2045,7 @@ def fun_keyboard():
         [btn("💬 Цитата", "fun:quote"), btn("🏓 Пинг", "fun:ping")],
         [btn("🤫 Правда", "fun:truth"), btn("😈 Действие", "fun:dare"), btn("🧩 Загадка", "fun:riddle")],
         [btn("🏆 Топ игроков", "fun:top"), btn("🎁 Ежедневно", "fun:daily")],
+        [btn("🧭 Квест от нейросети", "fun:quest")],
         [btn("🤖 Нейросеть", "fxp:ai"), btn("🎨 Картинка (ИИ)", "fxp:aiimage")],
         [btn("◀️ В меню", "menu")],
     ])
@@ -2094,7 +2193,7 @@ def duel_menu_keyboard():
 
 CMD_TO_GAME = {
     "maze": "maze", "snail": "snail", "react": "react", "snake": "snake",
-    "ttt": "ttt", "pacman": "pacman", "hangman": "hangman", "mines": "mines",
+    "ttt": "ttt", "pacman": "pacman", "hangman": "hangman", "mines": "mines", "spyfall": "spyfall",
     "g2048": "g2048", "ascii3d": "tunnel", "tunnel": "tunnel",
     "race": "race", "maze3d": "maze3d",
 }
@@ -3328,6 +3427,157 @@ def auto_video_narration(visual_prompt, voice_key=None):
     except Exception as e:
         print("[auto-narration]", e)
     return None
+
+
+quest_state = {}          # chat_id -> {"story", "options"}: text-quest progress
+
+
+def parse_quest_options(text):
+    lines = (text or "").strip().splitlines()
+    options = []
+    story_lines = lines
+    for i in range(len(lines) - 1, -1, -1):
+        if lines[i].strip().lower().startswith("варианты:"):
+            options = [o.strip() for o in lines[i].split(":", 1)[1].split("|") if o.strip()][:3]
+            story_lines = lines[:i]
+            break
+    if not options:
+        options = ["Идти вперёд", "Осмотреться вокруг", "Вернуться назад"]
+    return "\n".join(story_lines).strip(), options
+
+
+def process_quest_step(chat_id, story, choice, business=None, theme=None):
+    status = send_message(chat_id, "🧭 История продолжается…", business=business)
+    status_mid = status.get("message_id") if status else None
+    if theme:
+        prompt = ("Напиши начало интерактивной истории на русском (3–4 предложения) по теме: %s. "
+                  "В конце отдельной строкой exactly: Варианты: действие 1 | действие 2 | действие 3 "
+                  "(короткие варианты выбора игрока)." % theme)
+    else:
+        prompt = ("Продолжи интерактивную историю на русском (3–4 предложения). "
+                  "История до этого момента:\n%s\nИгрок выбрал: %s\n"
+                  "В конце отдельной строкой exactly: Варианты: действие 1 | действие 2 | действие 3 "
+                  "(короткие варианты следующего выбора игрока)." % (story, choice))
+    try:
+        ans = ai_reply(prompt)
+    except Exception as e:
+        print("[quest]", e)
+        ans = None
+    if not ans:
+        ans = "Ты стоишь перед развилкой в лесу. Тропинка петляет между деревьями.\nВарианты: Идти вперёд | Осмотреться вокруг | Вернуться назад"
+    text, options = parse_quest_options(ans)
+    full = (story + "\n\n" + text).strip() if story else text
+    quest_state[chat_id] = {"story": full, "options": options}
+    rows = [[btn(opt[:60], "quest:%d" % i)] for i, opt in enumerate(options)]
+    rows.append([btn("⏹ Закончить квест", "queststop")])
+    out = "🧭 <b>Квест</b>\n\n" + html.escape(text)
+    if status_mid:
+        edit_message(chat_id, status_mid, out, kb(rows), business=business)
+    else:
+        send_message(chat_id, out, kb(rows), business=business)
+
+
+WEATHER_CODES = {0: "☀️ Ясно", 1: "🌤️ Малооблачно", 2: "⛅ Переменная облачность",
+                 3: "☁️ Пасмурно", 45: "🌫️ Туман", 48: "🌫️ Туман с изморозью",
+                 51: "🌦️ Морось", 53: "🌦️ Морось", 55: "🌦️ Сильная морось",
+                 56: "🌧️ Ледяная морось", 57: "🌧️ Ледяная морось",
+                 61: "🌧️ Дождь", 63: "🌧️ Дождь", 65: "🌧️ Сильный дождь",
+                 66: "🌧️ Ледяной дождь", 67: "🌧️ Ледяной дождь",
+                 71: "🌨️ Снег", 73: "🌨️ Снег", 75: "❄️ Сильный снег", 77: "🌨️ Снежная крупа",
+                 80: "🌦️ Ливень", 81: "🌦️ Ливень", 82: "🌧️ Сильный ливень",
+                 85: "🌨️ Снегопад", 86: "❄️ Снегопад", 95: "⛈️ Гроза",
+                 96: "⛈️ Гроза с градом", 99: "⛈️ Гроза с градом"}
+
+
+def fetch_weather(city):
+    q = urllib.parse.urlencode({"name": city, "count": 1, "language": "ru", "format": "json"})
+    with urllib.request.urlopen("https://geocoding-api.open-meteo.com/v1/search?" + q,
+                                timeout=30) as r:
+        geo = json.loads(r.read().decode())
+    results = geo.get("results") or []
+    if not results:
+        raise ValueError("город не найден")
+    place = results[0]
+    qs = urllib.parse.urlencode({
+        "latitude": place["latitude"], "longitude": place["longitude"],
+        "current": "temperature_2m,weather_code,wind_speed_10m",
+        "daily": "weather_code,temperature_2m_max,temperature_2m_min",
+        "timezone": "auto", "forecast_days": 3})
+    with urllib.request.urlopen("https://api.open-meteo.com/v1/forecast?" + qs, timeout=30) as r:
+        wx = json.loads(r.read().decode())
+    cur = wx.get("current") or {}
+    lines = ["🌤 <b>%s</b>, %s" % (html.escape(place.get("name", city)),
+                                  html.escape(place.get("country", ""))),
+             "Сейчас: %s, %.1f°C, ветер %.0f м/с" % (
+                 WEATHER_CODES.get(cur.get("weather_code"), "🌡"),
+                 cur.get("temperature_2m", 0), cur.get("wind_speed_10m", 0))]
+    daily = wx.get("daily") or {}
+    for i, day in enumerate(daily.get("time", [])[:3]):
+        lines.append("%s: %s, %.1f°…%.1f°C" % (
+            day, WEATHER_CODES.get((daily.get("weather_code") or [0] * 3)[i], "🌡"),
+            (daily.get("temperature_2m_min") or [0] * 3)[i],
+            (daily.get("temperature_2m_max") or [0] * 3)[i]))
+    return "\n".join(lines)
+
+
+def process_weather(chat_id, city, business=None):
+    status = send_message(chat_id, "🌤 Узнаю погоду…", business=business)
+    mid = status.get("message_id") if status else None
+    try:
+        text = fetch_weather(city)
+        if mid:
+            edit_message(chat_id, mid, text, business=business)
+        else:
+            send_message(chat_id, text, business=business)
+    except Exception as e:
+        print("[weather]", e)
+        msg_t = "🌤 Не нашёл такой город или погода недоступна."
+        if mid:
+            edit_message(chat_id, mid, msg_t, business=business)
+        else:
+            send_message(chat_id, msg_t, business=business)
+
+
+def parse_convert(text):
+    """'/convert 100 USD KZT' -> (100.0, 'USD', 'KZT'); defaults: 1 USD -> KZT."""
+    tokens = (text or "").upper().split()
+    amount, codes = 1.0, []
+    for tok in tokens:
+        try:
+            amount = float(tok.replace(",", "."))
+        except ValueError:
+            if len(tok) == 3 and tok.isalpha():
+                codes.append(tok)
+    frm = codes[0] if codes else "USD"
+    to = codes[1] if len(codes) > 1 else ("KZT" if frm != "KZT" else "USD")
+    return amount, frm, to
+
+
+def convert_amount(amount, rates, frm, to):
+    return amount / rates[frm] * rates[to]
+
+
+def process_convert(chat_id, text, business=None):
+    status = send_message(chat_id, "💱 Считаю курс…", business=business)
+    mid = status.get("message_id") if status else None
+
+    def done(t):
+        if mid:
+            edit_message(chat_id, mid, t, business=business)
+        else:
+            send_message(chat_id, t, business=business)
+
+    amount, frm, to = parse_convert(text)
+    try:
+        with urllib.request.urlopen("https://open.er-api.com/v6/latest/USD", timeout=30) as r:
+            rates = json.loads(r.read().decode()).get("rates") or {}
+        if frm not in rates or to not in rates:
+            done("💱 Не знаю такую валюту. Пример: <code>/convert 100 USD KZT</code>")
+            return
+        done("💱 %.2f %s = <b>%.2f %s</b>" % (amount, frm, convert_amount(amount, rates, frm, to), to))
+    except Exception as e:
+        print("[convert]", e)
+        done("💱 Курсы временно недоступны.")
 
 
 def process_ai_video(chat_id, msg, prompt, business=None):
@@ -4670,6 +4920,25 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
             fn = process_ai_image if cmd in ("aiimage", "aipic") else process_ai
             threading.Thread(target=fn, args=(chat_id, content[:2000]), daemon=True).start()
         return True
+    if cmd == "quest":
+        theme = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else "приключение"
+        threading.Thread(target=process_quest_step, args=(chat_id, "", None),
+                         kwargs={"theme": theme[:200]}, daemon=True).start()
+        return True
+    if cmd == "queststop":
+        quest_state.pop(chat_id, None)
+        send_message(chat_id, "🧭 Квест окончен.")
+        return True
+    if cmd == "weather":
+        city = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        if not city:
+            send_message(chat_id, "Напиши город: <code>/weather Алматы</code>")
+        else:
+            threading.Thread(target=process_weather, args=(chat_id, city[:80]), daemon=True).start()
+        return True
+    if cmd == "convert":
+        threading.Thread(target=process_convert, args=(chat_id, text), daemon=True).start()
+        return True
     if cmd == "poll":
         rest = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
         parts = [p.strip() for p in rest.split("|") if p.strip()]
@@ -5565,6 +5834,36 @@ def handle_callback(cq):
             edit_message(chat_id, msg["message_id"], "✅ Проверка пройдена, %s может писать." %
                          html.escape(name), business=cq.get("business_connection_id"))
         return
+    if data == "spyrole":  # only the clicker sees this popup — nobody else in the group
+        sess0 = sessions.get(chat_id)
+        role = (sess0.get("spy_roles") or {}).get(uid) if sess0 else None
+        if not role:
+            answer_callback(cb_id, "Ты не в игре «Шпион»", alert=True)
+        elif role.get("spy"):
+            answer_callback(cb_id, "🕵️ Ты ШПИОН! Все говорят, что они на локации «%s», "
+                                   "а ты не знаешь её. Притворись!" % role["loc"], alert=True)
+        else:
+            answer_callback(cb_id, "📍 Локация: %s\nТвоя роль: %s\nНе дай шпионам себя раскрыть!"
+                                   % (role["loc"], role["role"]), alert=True)
+        return
+    if data == "queststop":
+        quest_state.pop(chat_id, None)
+        answer_callback(cb_id, "🧭 Квест окончен")
+        return
+    if data.startswith("quest:"):
+        st = quest_state.get(chat_id)
+        try:
+            choice = st["options"][int(data.split(":", 1)[1])] if st else None
+        except Exception:
+            choice = None
+        if not choice:
+            answer_callback(cb_id, "Нет активного квеста. Начни: /quest", alert=True)
+            return
+        answer_callback(cb_id)
+        threading.Thread(target=process_quest_step,
+                         args=(chat_id, st["story"], choice, cq.get("business_connection_id")),
+                         daemon=True).start()
+        return
     if data == "btnmode":
         if (msg.get("chat") or {}).get("type") != "private":
             answer_callback(cb_id, "⌨️ Кнопочный режим — в личке с ботом", alert=True)
@@ -5665,6 +5964,12 @@ def handle_callback(cq):
         return
     if data.startswith("fun:"):
         fcmd = data.split(":", 1)[1]
+        if fcmd == "quest":
+            answer_callback(cb_id)
+            threading.Thread(target=process_quest_step,
+                             args=(chat_id, "", None, cq.get("business_connection_id")),
+                             kwargs={"theme": "приключение"}, daemon=True).start()
+            return
         if fcmd == "daily":
             answer_callback(cb_id)
             send_message(chat_id, daily_reply(chat_id, uid, name))
@@ -5797,6 +6102,9 @@ def handle_callback(cq):
             if sess["game"] == "ttt" and len(sess["players"]) < 2 and sess["chat_id"] < 0:
                 answer_callback(cb_id, "⭕ В группе нужно 2 игрока (в личке можно против бота)", alert=True)
                 return
+            if sess["game"] == "spyfall" and len(sess["players"]) < 3:
+                answer_callback(cb_id, "🕵️ Для «Шпиона» нужно минимум 3 игрока", alert=True)
+                return
             answer_callback(cb_id, "Старт! 🏁")
             start_game(sess)
             return
@@ -5810,7 +6118,36 @@ def handle_callback(cq):
             answer_callback(cb_id, "Ты не в игре. В лобби нажми «✅ Я играю»", alert=True)
             return
 
-        if sess["game"] == "maze" and data.startswith("maze:"):
+        if sess["game"] == "spyfall" and data == "spyvote":
+            if sess.get("spy_phase") != "discuss":
+                answer_callback(cb_id, "Голосование уже идёт")
+                return
+            sess["spy_phase"] = "vote"
+            answer_callback(cb_id, "🗳 Голосование началось!")
+            update_message(sess, force=True)
+
+        elif sess["game"] == "spyfall" and data.startswith("spyballot:"):
+            if sess.get("spy_phase") != "vote":
+                answer_callback(cb_id, "Сначала нажми «Голосование»", alert=True)
+                return
+            try:
+                target = int(data.split(":", 1)[1])
+            except ValueError:
+                return
+            if target == uid:
+                answer_callback(cb_id, "Себя нельзя!", alert=True)
+                return
+            sess.setdefault("spy_votes", {})[uid] = target
+            alive_ids = [pl["id"] for pl in sess["players"].values() if pl["alive"]]
+            if all(v in sess["spy_votes"] for v in alive_ids):
+                spy_resolve(sess)
+                finish_game(sess)
+                answer_callback(cb_id, "🗳 Голоса подсчитаны!")
+            else:
+                answer_callback(cb_id, "🗳 Голос учтён")
+                update_message(sess, force=True)
+
+        elif sess["game"] == "maze" and data.startswith("maze:"):
             d = data.split(":", 1)[1]
             dx, dy = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}.get(d, (0, 0))
             nx, ny = p["x"] + dx, p["y"] + dy
@@ -6422,6 +6759,24 @@ def handle_business_message(msg):
             threading.Thread(target=process_voice,
                              args=(chat_id, content[:800], tts_params(cmd)[0], conn), kwargs={"rate": tts_params(cmd)[1], "pitch": tts_params(cmd)[2]},
                              daemon=True).start()
+        return
+    if cmd == "quest":
+        theme = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else "приключение"
+        threading.Thread(target=process_quest_step, args=(chat_id, "", None, conn),
+                         kwargs={"theme": theme[:200]}, daemon=True).start()
+        return
+    if cmd == "queststop":
+        quest_state.pop(chat_id, None)
+        send_message(chat_id, "🧭 Квест окончен.", business=conn)
+        return
+    if cmd == "weather":
+        city = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        if city:
+            threading.Thread(target=process_weather, args=(chat_id, city[:80], conn),
+                             daemon=True).start()
+        return
+    if cmd == "convert":
+        threading.Thread(target=process_convert, args=(chat_id, text, conn), daemon=True).start()
         return
     if cmd in ("ai", "neuro", "askai", "aiimage", "aipic"):
         api_call("deleteBusinessMessages",

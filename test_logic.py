@@ -287,7 +287,7 @@ def test_tools():
     assert "fx:heart" in fx and "fxp:anim" in fx
     for cb in [b["callback_data"] for row in bot.fun_keyboard()["inline_keyboard"]
                for b in row if b["callback_data"].startswith("fun:")]:
-        if cb in ("fun:riddle", "fun:daily"):  # handled by the callback itself, not fun_command
+        if cb in ("fun:riddle", "fun:daily", "fun:quest"):  # handled by the callback itself
             continue
         assert bot.fun_command(cb.split(":", 1)[1], "", ""), cb
     # pressing an effect button then sending text runs the effect once
@@ -1021,6 +1021,46 @@ def test_mcfont():
     assert bot.mcfont_parse("Кот") == ("#FFFFFF", "Кот")
 
 
+def test_spy_quest_convert():
+    # Spyfall: exactly one spy, everyone else shares the location
+    sess = bot.make_session(-100, "spyfall", 1, "A")
+    for uid in (2, 3, 4):
+        bot.add_player(sess, uid, "P%d" % uid)
+    bot.prepare_game(sess)
+    roles = sess["spy_roles"]
+    assert sum(1 for r in roles.values() if r["spy"]) == 1
+    assert len({r["loc"] for r in roles.values()}) == 1
+    spy_uid = sess["spy_spy"]
+    sess["spy_votes"] = {u: spy_uid for u in roles}
+    bot.spy_resolve(sess)
+    assert "Шпиона поймали" in sess["spy_result"] and sess["winner"]["id"] != spy_uid
+    other = next(u for u in roles if u != spy_uid)
+    sess["spy_votes"] = {u: other for u in roles}
+    bot.spy_resolve(sess)
+    assert "не пойман" in sess["spy_result"] and sess["winner"]["id"] == spy_uid
+    assert "Моя роль" in str(bot.playing_keyboard(sess))
+    # quest options parsing + one step with a mocked neural reply
+    story, opts = bot.parse_quest_options("Ты в лесу.\nВарианты: Вперёд | Назад | Домой")
+    assert story == "Ты в лесу." and opts == ["Вперёд", "Назад", "Домой"]
+    orig_ai, orig_send, orig_edit = bot.ai_reply, bot.send_message, bot.edit_message
+    edits = []
+    bot.ai_reply = lambda prompt: "Ты вышел к реке.\nВарианты: Плыть | Идти вдоль берега"
+    bot.send_message = lambda chat_id, text, kb=None, business=None: {"message_id": 7}
+    bot.edit_message = lambda chat_id, mid, text, kb=None, business=None: edits.append((text, kb)) or True
+    try:
+        bot.process_quest_step(5, "", None, theme="лес")
+    finally:
+        bot.ai_reply, bot.send_message, bot.edit_message = orig_ai, orig_send, orig_edit
+    assert bot.quest_state[5]["options"] == ["Плыть", "Идти вдоль берега"]
+    assert edits and "к реке" in edits[0][0]
+    bot.quest_state.pop(5)
+    # currency conversion math + parsing
+    assert bot.convert_amount(100, {"USD": 1, "KZT": 500}, "USD", "KZT") == 50000
+    assert bot.parse_convert("/convert 100 USD KZT") == (100.0, "USD", "KZT")
+    assert bot.parse_convert("/convert 50 EUR") == (50.0, "EUR", "KZT")
+    assert "Ясно" in bot.WEATHER_CODES[0]
+
+
 def test_secretary_instruction():
     bot.BOT_USERNAME = "MySuperGame2026_bot"
     t = bot.secretary_text()
@@ -1194,6 +1234,7 @@ if __name__ == "__main__":
     test_clear_chat(); print("clear chat OK")
     test_connect_group(); print("connect to group OK")
     test_secretary_instruction(); print("secretary instruction OK")
+    test_spy_quest_convert(); print("spyfall + quest + convert OK")
     test_mcfont(); print("mcfont OK")
     test_blocktext(); print("blocktext OK")
     test_ai_video_and_animate(); print("ai video + animate OK")
