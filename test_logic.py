@@ -1008,6 +1008,19 @@ def test_blocktext():
     assert bot.text_effect("3dtext", "Привет")[0][-1] == "Привет"
 
 
+def test_mcfont():
+    import os as _os
+    if not _os.path.exists(bot.MC_FONT_PATH):
+        return
+    try:
+        data = bot.mcfont_gif("Привет", "#FFFF55")
+    except ImportError:
+        return  # Pillow missing in this env; Render installs it from requirements
+    assert data and data[:6] == b"GIF89a"
+    assert bot.mcfont_parse("red Кот") == ("#FF5555", "Кот")
+    assert bot.mcfont_parse("Кот") == ("#FFFFFF", "Кот")
+
+
 def test_secretary_instruction():
     bot.BOT_USERNAME = "MySuperGame2026_bot"
     t = bot.secretary_text()
@@ -1181,6 +1194,7 @@ if __name__ == "__main__":
     test_clear_chat(); print("clear chat OK")
     test_connect_group(); print("connect to group OK")
     test_secretary_instruction(); print("secretary instruction OK")
+    test_mcfont(); print("mcfont OK")
     test_blocktext(); print("blocktext OK")
     test_ai_video_and_animate(); print("ai video + animate OK")
     test_slideshow(); print("slideshow OK")

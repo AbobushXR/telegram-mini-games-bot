@@ -1932,6 +1932,7 @@ def effects_keyboard():
         [btn("🔊 Озвучить текст", "fxp:voice"), btn("🎤 Своим голосом", "myvoicemenu")],
         [btn("🧱 Блочный текст", "fxp:blocktext"), btn("✨ Зачарованный", "fxp:enchant"),
          btn("🧊 3D-текст", "fxp:3dtext")],
+        [btn("⛏️ Шрифт Майнкрафт", "fxp:mcfont")],
         [btn("🦧 Шакал видео", "shakalmenu"), btn("🔉 Шакал аудио", "audiomenu")],
         [btn("🎬 Видео из фото с озвучкой", "slideshowmenu")],
         [btn("🤖 Сгенерировать видео", "aivideomenu"), btn("🖼 Оживить фото", "animatemenu")],
@@ -4150,7 +4151,7 @@ TEXT_EFFECTS = ("hack", "magic", "loading", "wave", "spoiler", "magnet",
                 "backrooms", "pacmanfx", "enchant", "3dtext")
 # commands whose own message is removed afterwards, leaving only the animation
 EFFECT_COMMANDS = (set(TEXT_EFFECTS) | set(ANIMATIONS)
-                   | {"anim", "type", "typing", "rainbow", "shakal", "myvoice"}
+                   | {"anim", "type", "typing", "rainbow", "shakal", "myvoice", "mcfont"}
                    | set(VOICE_COMMANDS) | set(CHAR_VOICE_CMDS))
 
 
@@ -4201,6 +4202,95 @@ def blocktext_render(text):
             lines.append(" ".join(g[r] for g in chunk).replace("#", "█").replace(".", " ").rstrip())
         lines.append("")
     return "<pre>%s</pre>" % html.escape("\n".join(lines).rstrip())
+
+
+MC_FONT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "assets", "PressStart2P.ttf")
+MC_COLORS = {"white": "#FFFFFF", "yellow": "#FFFF55", "gold": "#FFAA00",
+             "aqua": "#55FFFF", "green": "#55FF55", "red": "#FF5555",
+             "blue": "#5555FF", "purple": "#FF55FF", "gray": "#AAAAAA"}
+
+
+def mcfont_parse(text):
+    """'red Привет' -> ('#FF5555', 'Привет'); otherwise white."""
+    bits = (text or "").strip().split(None, 1)
+    if bits and bits[0].lower() in MC_COLORS and len(bits) == 2:
+        return MC_COLORS[bits[0].lower()], bits[1]
+    return "#FFFFFF", (text or "").strip()
+
+
+def mcfont_gif(text, color="#FFFFFF"):
+    """Animated GIF: text typed out in a Minecraft-style pixel font (Press Start 2P, OFL)."""
+    import io
+    from PIL import Image, ImageDraw, ImageFont
+    text = " ".join((text or "").split())[:80]
+    if not text or not os.path.exists(MC_FONT_PATH):
+        return None
+    size = 24
+    try:
+        font = ImageFont.truetype(MC_FONT_PATH, size)
+    except Exception:
+        return None
+    max_w = 640
+    lines, cur = [], ""
+    for word in text.split():
+        trial = (cur + " " + word).strip()
+        if font.getlength(trial) <= max_w or not cur:
+            cur = trial
+        else:
+            lines.append(cur)
+            cur = word
+    if cur:
+        lines.append(cur)
+    line_h = int(size * 1.6)
+    pad = 16
+    width = int(max(font.getlength(l) for l in lines)) + pad * 2 + 24
+    height = pad * 2 + line_h * len(lines)
+
+    def frame(reveal):
+        img = Image.new("RGB", (width, height), (24, 24, 24))
+        draw = ImageDraw.Draw(img)
+        left = reveal
+        for li, line in enumerate(lines):
+            part = line[:max(left, 0)]
+            left -= len(line) + 1
+            x, y = pad, pad + li * line_h
+            if part:
+                draw.text((x + 3, y + 3), part, font=font, fill=(64, 64, 64))
+                draw.text((x, y), part, font=font, fill=color)
+            if left < 0:  # cursor right after the last drawn character
+                cx = x + int(font.getlength(part)) + 2
+                draw.text((cx, y), "_", font=font, fill=color)
+        return img
+
+    total = len(text)
+    step = max(1, total // 20)
+    frames = [frame(i) for i in range(step, total + 1, step)]
+    if not frames or len(frames[-1].getbbox()) == 0:
+        frames.append(frame(total))
+    if frames[-1] is not frame(total):
+        frames.append(frame(total))
+    buf = io.BytesIO()
+    frames[0].save(buf, "GIF", save_all=True, append_images=frames[1:],
+                   duration=110, loop=0, optimize=False)
+    return buf.getvalue()
+
+
+def process_mcfont(chat_id, text, business=None):
+    color, clean = mcfont_parse(text)
+    data = mcfont_gif(clean, color)
+    if not data:
+        send_message(chat_id, blocktext_render(clean), business=business)
+        return
+    tmp = tempfile.mkdtemp(prefix="mcfont_")
+    try:
+        path = os.path.join(tmp, "mcfont.gif")
+        open(path, "wb").write(data)
+        if not send_media_file(chat_id, path, "animation", caption="⛏️ Minecraft font",
+                               business=business, mime="image/gif", filename="mcfont.gif"):
+            send_message(chat_id, blocktext_render(clean), business=business)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def text3d_frames(text):
@@ -4273,6 +4363,10 @@ def take_pending_effect(chat_id, uid):
 
 def run_effect(chat_id, cmd, content, business=None):
     """Run any text effect by name (used by commands, buttons and pending text)."""
+    if cmd == "mcfont":
+        threading.Thread(target=process_mcfont, args=(chat_id, content, business),
+                         daemon=True).start()
+        return
     if cmd in ("blocktext", "pixeltext", "mcblock"):
         send_message(chat_id, blocktext_render(content), business=business)
         return
@@ -4534,6 +4628,14 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
             turn_off_buttons(chat_id, uid)
         else:
             send_button_mode(chat_id, uid)
+        return True
+    if cmd == "mcfont":
+        content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        if not content:
+            send_message(chat_id, "Напиши: <code>/mcfont Привет</code> (цвет: /mcfont red Привет)")
+        else:
+            threading.Thread(target=process_mcfont, args=(chat_id, content[:80]),
+                             daemon=True).start()
         return True
     reply = fun_command(cmd, arg, text)
     if reply:
@@ -6290,6 +6392,16 @@ def handle_business_message(msg):
     if cmd in ("buttons", "btnmode"):
         send_message(chat_id, "⌨️ Кнопочный режим включается в личке с ботом: /buttons у @%s" %
                      (BOT_USERNAME or "MySuperGame2026_bot"), business=conn)
+        return
+    if cmd == "mcfont":  # Minecraft font GIF in automation chats too
+        api_call("deleteBusinessMessages",
+                 {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
+        content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        if content:
+            threading.Thread(target=process_mcfont, args=(chat_id, content[:80], conn),
+                             daemon=True).start()
+        else:
+            send_message(chat_id, "Напиши: <code>/mcfont Привет</code>", business=conn)
         return
     if cmd in CHAR_VOICE_CMDS:  # character voices in automation chats too
         api_call("deleteBusinessMessages",
