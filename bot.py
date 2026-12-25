@@ -2183,7 +2183,8 @@ TOOLS_TEXT = (
     "<code>/voice_spongebob /voice_patrick /voice_squidward</code>\n"
     "<code>/voice_robot /voice_grandpa /voice_kid</code> — голоса персонажей\n"
     "<code>/myvoice deep</code> — обработать своё голосовое (deep/chipmunk/robot/echo)\n"
-    "<code>/shakal</code> — «шакал» для видео: пришли видео и выбери уровень кнопкой\n"
+    "<code>/shakal</code> — «шакал» для видео: пришли видео и выбери уровень кнопкой (1–10)\n"
+    "<code>/shakalimg 10</code> — «шакал» для фото, уровень 1–10 (10 — полная каша ☢️)\n"
     "<code>/nuke</code> — ядерная анимация + автоматический супермут (по умолчанию 10 мин)\n"
     "💥 Обычный ответ разработчика на чужое сообщение — тоже автоматически ядерка + супермут автору\n"
     "<code>/hack текст</code> — «взлом»: символы превращаются в текст\n"
@@ -2634,6 +2635,9 @@ def shakal_keyboard():
         [btn("1 😀", "shakal_lvl:1"), btn("2 🙂", "shakal_lvl:2"), btn("3 🦧", "shakal_lvl:3")],
         [btn("4 😵", "shakal_lvl:4"), btn("5 ☠️", "shakal_lvl:5"),
          btn("6 🏚 Бункер", "shakal_lvl:6")],
+        [btn("7 😱", "shakal_lvl:7"), btn("8 💀", "shakal_lvl:8"),
+         btn("9 🦠", "shakal_lvl:9")],
+        [btn("10 ☢️ Апокалипсис", "shakal_lvl:10")],
     ])
 
 
@@ -2648,7 +2652,7 @@ def pending_shakal_fresh(chat_id):
 def start_shakal_command(chat_id, msg, arg, business=None):
     """Interactive flow: /shakal -> send a video -> pick a level with buttons
     (a level given right away, e.g. /shakal 5 on a reply, skips the buttons)."""
-    level = clamp_count(arg, default=3, lo=1, hi=6) if (arg or "").isdigit() else None
+    level = clamp_count(arg, default=3, lo=1, hi=10) if (arg or "").isdigit() else None
     media = shakal_media(msg, chat_id)
     if media and level is not None:
         launch_shakal(chat_id, media, level, business)
@@ -2682,20 +2686,31 @@ def take_shakal_video(chat_id, msg, business=None):
 
 
 def shakal_params(level):
-    level = max(1, min(int(level), 6))
+    level = max(1, min(int(level), 10))
     return {1: (320, 12, 38), 2: (256, 10, 42), 3: (192, 8, 45),
-            4: (128, 6, 48), 5: (96, 5, 51), 6: (80, 4, 51)}[level]
+            4: (128, 6, 48), 5: (96, 5, 51), 6: (80, 4, 51),
+            7: (64, 3, 51), 8: (48, 2, 51), 9: (32, 2, 51),
+            10: (24, 1, 51)}[level]  # ☢️ beyond bunker: total mush
 
 
 def shakal_filter(level):
-    level = max(1, min(int(level), 6))
+    level = max(1, min(int(level), 10))
     width, fps, _crf = shakal_params(level)
     base = ("fps=%d,scale=%d:-2:flags=neighbor,scale=iw*4:ih*4:flags=neighbor,"
             "eq=contrast=1.25:saturation=1.7:brightness=-0.03,"
             "noise=alls=45:allf=t" % (fps, width))
-    if level == 6:  # 🏚 "bunker": sepia, dark vignette, extra mushy
-        base += ",hue=h=35:s=0.45,eq=brightness=-0.06:saturation=0.35,vignette=PI/4.5"
-    return base + ",format=yuv420p"
+    extra = ""
+    if level >= 6:  # 🏚 "bunker": sepia, dark vignette, extra mushy
+        extra += ",hue=h=35:s=0.45,eq=brightness=-0.06:saturation=0.35,vignette=PI/4.5"
+    if level >= 7:  # 😱 blur the pixel blocks into mush
+        extra += ",gblur=sigma=1.5"
+    if level >= 8:  # 💀 harsher colors + second noise pass
+        extra += ",eq=contrast=1.6:saturation=2.2:brightness=-0.08,noise=alls=80:allf=t"
+    if level >= 9:  # 🦠 pixelate again, even chunkier
+        extra += ",scale=iw/2:ih/2:flags=neighbor,scale=iw*2:ih*2:flags=neighbor"
+    if level >= 10:  # ☢️ apocalypse: alien hues, washed out, maximum mud
+        extra += ",hue=h=120:s=0.8,eq=brightness=0.08:saturation=0.2,gblur=sigma=2"
+    return base + extra + ",format=yuv420p"
 
 
 def shakal_status(pct, label):
@@ -4277,11 +4292,12 @@ def process_media_transform(chat_id, msg, kind, arg, business=None):
                 sent = send_media_file(chat_id, outp, "sticker", business=business,
                                        mime="image/webp", filename="sticker.webp")
         elif kind == "shakalimg":
-            level = clamp_count(arg, default=3, lo=1, hi=5)
+            level = clamp_count(arg, default=3, lo=1, hi=10)
             vf = ",".join(shakal_filter(level).split(",")[1:])  # drop fps= for stills
+            jpeg_q = 18 if level <= 6 else min(31, 18 + (level - 6) * 3)  # worse JPEG on extreme levels
             outp += ".jpg"
             proc = subprocess.run([exe, "-y", "-i", inp, "-vf", vf, "-frames:v", "1",
-                                   "-q:v", "18", outp],
+                                   "-q:v", str(jpeg_q), outp],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
             if proc.returncode == 0 and os.path.exists(outp):
                 sent = send_media_file(chat_id, outp, "photo", caption="🦧 Шакал x%d" % level,
@@ -6183,7 +6199,7 @@ def handle_callback(cq):
         dev_disconnect(chat_id)
         return
     if data.startswith("shakal_lvl:"):
-        level = clamp_count(data.split(":", 1)[1], default=3, lo=1, hi=6)
+        level = clamp_count(data.split(":", 1)[1], default=3, lo=1, hi=10)
         item = pending_shakal_fresh(chat_id)
         if item and item.get("started"):
             answer_callback(cb_id, "🦧 Уже обрабатываю это видео…")

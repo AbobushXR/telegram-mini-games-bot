@@ -529,6 +529,13 @@ def test_shakal():
     assert "flags=neighbor" in f and "noise=" in f and "fps=5" in f
     bunker = bot.shakal_filter(6)
     assert "vignette=" in bunker and "hue=" in bunker and "fps=4" in bunker
+    # extended levels 7-10: narrower and narrower, blur/noise mush, button exists
+    widths10 = [bot.shakal_params(l)[0] for l in (7, 8, 9, 10)]
+    assert widths10 == sorted(widths10, reverse=True) and widths10[-1] < widths[5]
+    mush = bot.shakal_filter(10)
+    assert "gblur=" in mush and "noise=" in mush and "fps=1" in mush
+    assert bot.shakal_filter(99) == mush and bot.shakal_params(99) == bot.shakal_params(10)
+    assert "shakal_lvl:10" in str(bot.shakal_keyboard())
     # multipart body must use the real boundary for the file part (regression test)
     import urllib.request as _ur2
     captured = {}
@@ -612,6 +619,13 @@ def test_shakal():
                                    "-an", dst],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             assert proc.returncode == 0 and os.path.getsize(dst) > 0
+            # extreme photo level 10: still-frame filter chain must run cleanly
+            photo_dst = d + "/out10.jpg"
+            vf10 = ",".join(bot.shakal_filter(10).split(",")[1:])
+            proc = subprocess.run([exe, "-y", "-i", src, "-vf", vf10, "-frames:v", "1",
+                                   "-q:v", "30", photo_dst],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            assert proc.returncode == 0 and os.path.getsize(photo_dst) > 0
     # full run: status bar while downloading/processing/sending, then cleaned up
     assert "[░░░░░░░░░░] 0%" in bot.shakal_status(0, "x")
     assert "[█████░░░░░] 50%" in bot.shakal_status(50, "x")
