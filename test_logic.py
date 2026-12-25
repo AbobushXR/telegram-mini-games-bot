@@ -1125,7 +1125,12 @@ def test_nuke_animation():
     frames = bot.nuke_frames()
     assert frames[0].startswith("☢️") and "БУМ" in frames[-1]
     assert any("☁️" in f for f in frames)
+    assert len(frames) >= 20 and any("🚀" in f for f in frames)  # epic, multi-stage
     assert bot.ANIMATIONS["nuke"] is bot.nuke_frames
+    # the supermute text uses the target's @nickname when they have one
+    msg = {"from": {"id": 1, "first_name": "Me"},
+           "reply_to_message": {"from": {"id": 2, "first_name": "Sense", "username": "SenseTheVR"}}}
+    assert bot.nuke_target(5, 1, "Me", msg) == (2, "@SenseTheVR")
     # after the explosion the target (or the launcher) gets an automatic supermute
     bot.muted.clear()
     played, api_calls = [], []

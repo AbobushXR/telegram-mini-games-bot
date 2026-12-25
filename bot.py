@@ -2212,6 +2212,8 @@ FULL_PERMS = {"can_send_messages": True, "can_send_media_messages": True,
 def reply_target(msg):
     rt = msg.get("reply_to_message") or {}
     who = rt.get("from") or {}
+    if who.get("username"):
+        return who.get("id"), "@" + who["username"]
     return who.get("id"), (who.get("first_name") or "пользователь")
 
 
@@ -4346,20 +4348,35 @@ def spinner_frames():
 
 
 def nuke_frames():
-    """Fake nuclear strike: countdown, mushroom cloud, BOOM (purely cosmetic)."""
-    frames = ["☢️ ЯДЕРНЫЙ УДАР\n🚨 3...", "🚨 2...", "🚨 1..."]
+    """Epic fake nuclear strike: countdown, launch, impact, mushroom cloud,
+    shockwave, fallout (purely cosmetic — no real damage anywhere)."""
+    frames = []
+    for i in (5, 4, 3, 2, 1):
+        frames.append("☢️ ЯДЕРНЫЙ УДАР ☢️\n🚨 %d..." % i)
+    frames.append("🚀 Пуск!")
+    for row in (4, 3, 2, 1, 0):  # missile climbs
+        lines = [""] * 6
+        lines[row] = "\t\t🚀"
+        if row < 5:
+            lines[row + 1] = "\t\t💨"
+        frames.append("\n".join(lines))
+    frames.append("💥💥💥")
     cloud = [
-        "      ☁️      ",
-        "     ☁️☁️☁️     ",
-        "    ☁️🔥☁️☁️    ",
-        "   ☁️🔥🔥🔥☁️   ",
-        "    ☁️🔥🔥☁️    ",
-        "     ☁️🔥☁️     ",
-        "      ☁️      ",
+        "          ☁️☁️☁️          ",
+        "       ☁️☁️☁️☁️☁️☁️       ",
+        "     ☁️☁️🔥🔥🔥☁️☁️     ",
+        "    ☁️🔥🔥🔥🔥🔥☁️    ",
+        "     ☁️🔥🔥🔥☁️☁️     ",
+        "       ☁️🔥☁️☁️       ",
+        "         ☁️☁️         ",
     ]
-    for i in range(1, len(cloud) + 1):
+    for i in range(1, len(cloud) + 1):  # cloud grows row by row
         frames.append("💥\n" + "\n".join(cloud[:i]))
-    frames.append("🌊" * 3 + "\n" + "\n".join(cloud) + "\n" + "🌊" * 3)
+    full = "\n".join(cloud)
+    for w in (5, 9, 13):  # shockwave rings expand
+        frames.append("🌊" * w + "\n" + full + "\n" + "🌊" * w)
+    frames.append("💨" * 6 + "\n" + full + "\n" + "💨" * 6)  # dust settles
+    frames.append("☁️" * 4 + "\n" + "\n".join(cloud[-4:]) + "\n" + "☁️" * 4)
     frames.append("💥 БУМ! 💥\n☢️ Телефон цел — это просто анимация 😄")
     return frames
 
@@ -4756,7 +4773,7 @@ def apply_supermute(chat_id, target_id, target_name, mins=10, business=None):
 def play_nuke(chat_id, launcher_id, launcher_name, target_id, target_name,
               mins=10, business=None):
     """Play the explosion, then automatically super-mute the target."""
-    play_frames(chat_id, nuke_frames(), 0.8, business=business)
+    play_frames(chat_id, nuke_frames(), 0.65, business=business)
     owner = business_owner(business) if business else None
     if business and owner is not None and target_id == owner and launcher_id != owner:
         send_message(chat_id, "🛡 Владельца ядеркой не замутить.", business=business)
@@ -4769,7 +4786,10 @@ def play_nuke(chat_id, launcher_id, launcher_name, target_id, target_name,
 def nuke_target(chat_id, uid, name, msg):
     """Who gets super-muted: the replied-to author, or the launcher themselves."""
     tid, tname = reply_target(msg)
-    return (tid, tname) if tid else (uid, name)
+    if tid:
+        return tid, tname
+    uname = (msg.get("from") or {}).get("username")
+    return uid, ("@" + uname) if uname else name
 
 
 def take_pending_effect(chat_id, uid):
