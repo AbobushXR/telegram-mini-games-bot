@@ -75,10 +75,16 @@ def test_maze3d():
     sess["start_time"] = time.time()
     p = sess["players"][1]
     view = bot.m3d_view(sess, p)
-    assert len(view.splitlines()) == 9
+    assert len(view.splitlines()) == 13
     assert any(ch in view for ch in "█▓▒░"), "walls should be visible at start"
     text = bot.render_maze3d(sess)
     assert "3D Лабиринт" in text and "до выхода" in text
+    # minimap: locator arrow showing position + facing, explored cells only
+    mmap = bot.m3d_minimap(sess, p)
+    assert any(a in mmap for a in bot.M3D_ARROWS)
+    assert "Мини-карта" in text
+    p["seen"].add((3, 1))
+    assert "·" in bot.m3d_minimap(sess, p).splitlines()[1]
     # details: key + coins/gems on the map, ghost, torches, lock on the exit
     assert "key" in sess["m3d_items"].values()
     assert list(sess["m3d_items"].values()).count("coin") == 6

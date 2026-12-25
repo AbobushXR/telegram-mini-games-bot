@@ -444,6 +444,7 @@ def make_player(user_id, name, idx):
         "body": [], "sdir": (1, 0), "score": 0,
         # reaction
         "react": None, "early": False,
+        "seen": set(),
         # pac-man
         "spawn": (1, 1), "collected": "", "has_key": False,
     }
@@ -661,7 +662,7 @@ M3D_ITEM_EMOJI = {"coin": "🪙", "gem": "💎", "key": "🔑"}
 
 def m3d_view(sess, p):
     walls, w, h = sess["walls"], sess["w"], sess["h"]
-    cols, rows = 25, 9
+    cols, rows = 31, 13
     canvas = [[" "] * cols for _ in range(rows)]
     cy = rows // 2
     angle = p["dir"] * (math.pi / 2)
@@ -696,7 +697,7 @@ def m3d_view(sess, p):
             canvas[cy][col] = billboard[0]
         if not hit:
             continue
-        hgt = max(1, min(rows, int(5.5 / (dist + 0.4))))
+        hgt = max(1, min(rows, int(8.0 / (dist + 0.4))))
         shade = shades[0] if dist < 1.5 else shades[1] if dist < 3.5 else shades[2] if dist < 6 else shades[3]
         top = cy - hgt // 2
         for row in range(top, top + hgt):
@@ -712,6 +713,38 @@ def m3d_view(sess, p):
             elif row > cy and (col + row) % 3 == 0:
                 canvas[row][col] = "·"
     return "\n".join("".join(r) for r in canvas)
+
+
+M3D_ARROWS = ["▶", "▼", "◀", "▲"]
+
+
+def m3d_minimap(sess, p):
+    """Explored-only locator map: where you are and which way you face."""
+    walls, w, h = sess["walls"], sess["w"], sess["h"]
+    seen = p.get("seen") or {(p["x"], p["y"])}
+    items = sess.get("m3d_items") or {}
+    grid = []
+    for y in range(h):
+        row = []
+        for x in range(w):
+            known = (x, y) in seen or any((x + dx, y + dy) in seen for dx, dy in DIRS)
+            if not known:
+                row.append(" ")
+            elif walls[y][x]:
+                row.append("█")
+            elif (x, y) in items:
+                row.append({"key": "K", "coin": "o", "gem": "*"}.get(items[(x, y)], "·"))
+            else:
+                row.append("·")
+        grid.append(row)
+    ghost = sess.get("m3d_ghost") or []
+    if len(ghost) == 2 and (ghost[0], ghost[1]) in seen:
+        grid[ghost[1]][ghost[0]] = "G"
+    for q in sess["players"].values():
+        if q is not p and (q["x"], q["y"]) in seen:
+            grid[q["y"]][q["x"]] = q["letter"]
+    grid[p["y"]][p["x"]] = M3D_ARROWS[p["dir"] % 4]
+    return "\n".join("".join(r).rstrip() for r in grid)
 
 
 def m3d_ghost_step(sess):
@@ -746,6 +779,7 @@ def render_maze3d(sess):
     players = list(sess["players"].values())
     viewer = sess["players"].get(sess.get("viewer")) or players[0]
     view = m3d_view(sess, viewer)
+    minimap = m3d_minimap(sess, viewer)
     elapsed = time.time() - sess["start_time"] if sess["start_time"] else 0
     ranked = sorted(players, key=lambda p: (not p.get("has_key"), sess["dist"][p["y"]][p["x"]],
                                             -p["score"], p["moves"]))
@@ -761,9 +795,10 @@ def render_maze3d(sess):
                           (p["emoji"], html.escape(p["name"]), p["letter"],
                            d if d < 10 ** 9 else "?", p["score"],
                            "🔑" if p.get("has_key") else "", hearts))
-    return ("<b>👁 3D Лабиринт</b>  ⏱ %.0f c\nВид от %s %s:\n<pre>%s</pre>\nОсталось: %s\n%s" %
+    return ("<b>👁 3D Лабиринт</b>  ⏱ %.0f c\nВид от %s %s:\n<pre>%s</pre>\n"
+            "<b>Мини-карта</b> (ты — стрелка):\n<pre>%s</pre>\nОсталось: %s\n%s" %
             (elapsed, viewer["emoji"], html.escape(viewer["name"]),
-             html.escape(view), leftovers, "\n".join(rank_lines)))
+             html.escape(view), html.escape(minimap), leftovers, "\n".join(rank_lines)))
 
 
 # ---------------------------------------------------------------- SNAIL
@@ -1589,6 +1624,7 @@ def prepare_game(sess):
         p["body"], p["sdir"], p["score"] = [], (1, 0), 0
         p["react"], p["early"] = None, False
         p["collected"] = ""
+        p["seen"] = {(1, 1)}
         p["has_key"] = False
     if g in ("maze", "maze3d"):
         w, h = (MAZE_W, MAZE_H) if g == "maze" else (M3D_W, M3D_H)
@@ -5664,6 +5700,7 @@ def handle_callback(cq):
                 return
             d = data.split(":", 1)[1]
             sess["viewer"] = uid
+            p.setdefault("seen", set()).add((p["x"], p["y"]))
             if d == "left":
                 p["dir"] = (p["dir"] - 1) % 4
                 answer_callback(cb_id)
@@ -5685,6 +5722,7 @@ def handle_callback(cq):
                     return
                 p["x"], p["y"] = nx, ny
                 p["moves"] += 1
+                p.setdefault("seen", set()).add((nx, ny))
                 toast = None
                 item = (sess.get("m3d_items") or {}).pop((nx, ny), None)
                 if item == "coin":
