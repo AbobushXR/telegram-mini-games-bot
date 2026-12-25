@@ -1248,6 +1248,19 @@ def test_owner_shield():
                                               "message_ids": [7]})
         assert not any("не возвращай" in t for t in sent[before:])
         bot.autoantimute_disabled.discard(10)
+        # cache miss (bot restarted): fetch the deleted own message back via the API
+        bot.restore_mode.pop(10, None)
+        orig_api2 = bot.api_call
+        bot.api_call = lambda m, p=None, timeout=35: (
+            {"messages": [{"from": {"id": 77}, "text": "верни меня"}]}
+            if m == "getBusinessMessages" else True)
+        try:
+            before = len(sent)
+            bot.handle_deleted_business_messages({"business_connection_id": "c", "chat": {"id": 10},
+                                                  "message_ids": [99]})
+        finally:
+            bot.api_call = orig_api2
+        assert any("верни меня" in t for t in sent[before:])
         # shield off: business mute attempt is just refused, no counter-supermute
         bot.shield_disabled.add(10)
         bot.muted.clear()

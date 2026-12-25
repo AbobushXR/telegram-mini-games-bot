@@ -6896,18 +6896,34 @@ def handle_deleted_business_messages(upd):
     owner = business_owner(conn)
     auto_ok = restore_mode.get(chat_id) or chat_id not in autoantimute_disabled
     for mid in upd.get("message_ids") or []:
-        item = business_cache.pop((chat_id, mid), None)
-        if not item:
-            continue
-        sender, text, ts, sender_id = item
-        if time.time() - ts > 900:  # too old to bother
-            continue
-        if owner is None or sender_id != owner:  # only your own messages come back
-            continue
         if not auto_ok:
             continue
-        send_message(chat_id, "♻️ Возвращаю ваше удалённое сообщение:\n%s" %
-                     html.escape(text), business=conn)
+        item = business_cache.pop((chat_id, mid), None)
+        if item:
+            sender, text, ts, sender_id = item
+            if time.time() - ts > 900:  # too old to bother
+                continue
+            if owner is None or sender_id != owner:  # only your own messages come back
+                continue
+            send_message(chat_id, "♻️ Возвращаю ваше удалённое сообщение:\n%s" %
+                         html.escape(text), business=conn)
+            continue
+        # cache miss (e.g. bot restarted): try to fetch the message back via the API
+        if owner is None:
+            continue
+        try:
+            fetched = api_call("getBusinessMessages",
+                               {"business_connection_id": conn, "chat_id": chat_id,
+                                "message_ids": [mid]}) or {}
+            for fm in fetched.get("messages") or []:
+                ftext = fm.get("text") or fm.get("caption") or ""
+                fid = (fm.get("from") or {}).get("id")
+                if ftext and fid == owner:
+                    send_message(chat_id, "♻️ Возвращаю ваше удалённое сообщение:\n%s" %
+                                 html.escape(ftext), business=conn)
+                    break
+        except Exception as e:
+            print("[restore] getBusinessMessages failed:", e)
 
 
 def handle_business_message(msg):
