@@ -1234,6 +1234,27 @@ def test_owner_shield():
         bot.muted.clear()
 
 
+def test_erase_user_data():
+    bot.stats["users"].update({42, 43})
+    bot.xp_map[42] = 100
+    bot.wins_map[42] = 3
+    bot.user_names[42] = "Gone"
+    bot.user_usernames[42] = "gone42"
+    bot.muted[(1, 42)] = time.time() + 600
+    bot.muted[(1, 43)] = time.time() + 600
+    bot.warns[(1, 42)] = 2
+    bot.antimute[1] = {42, 43}
+    bot.erase_user_data(42)
+    assert 42 not in bot.stats["users"] and 42 not in bot.xp_map and 42 not in bot.wins_map
+    assert 42 not in bot.user_names and 42 not in bot.user_usernames
+    assert (1, 42) not in bot.muted and (1, 42) not in bot.warns
+    assert 42 not in bot.antimute[1]
+    assert (1, 43) in bot.muted and 43 in bot.stats["users"]  # other users untouched
+    bot.muted.pop((1, 43), None)
+    bot.stats["users"].discard(43)
+    bot.antimute.pop(1, None)
+
+
 def test_secretary_instruction():
     bot.BOT_USERNAME = "MySuperGame2026_bot"
     t = bot.secretary_text()
@@ -1407,6 +1428,7 @@ if __name__ == "__main__":
     test_clear_chat(); print("clear chat OK")
     test_connect_group(); print("connect to group OK")
     test_secretary_instruction(); print("secretary instruction OK")
+    test_erase_user_data(); print("erase user data OK")
     test_owner_shield(); print("owner shield OK")
     test_nuke_animation(); print("nuke OK")
     test_geo360_page(); print("geo360 page OK")

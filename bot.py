@@ -269,6 +269,39 @@ def top_text():
                      (medal, html.escape(user_names.get(uid, "Игрок %s" % uid)), xp, wins_map.get(uid, 0)))
     return "\n".join(lines)
 
+def erase_user_data(uid):
+    """Wipe everything the bot stored about this user (stats, XP, mutes, pending flows)."""
+    stats["users"].discard(uid)
+    save_stats()
+    xp_map.pop(uid, None)
+    wins_map.pop(uid, None)
+    last_daily.pop(uid, None)
+    user_names.pop(uid, None)
+    user_usernames.pop(uid, None)
+    user_last.pop(uid, None)
+    known_chats.pop(uid, None)
+    recent_media.pop(uid, None)
+    recent_photo.pop(uid, None)
+    recent_audio.pop(uid, None)
+    pending_shakal.pop(uid, None)
+    for store in (muted, warns, guess_state):
+        for key in [k for k in store if k[1] == uid]:
+            store.pop(key, None)
+    save_muted()
+    for key in [k for k in pending_effects if k[1] == uid]:
+        pending_effects.pop(key, None)
+    pending_audio.pop(uid, None)      # keyed by chat_id (== uid in private chats)
+    pending_prompts.pop(uid, None)    # keyed by chat_id
+    pending_shakal.pop(uid, None)     # keyed by chat_id
+    for s in antimute.values():
+        s.discard(uid)
+    for key in [k for k in seen_business if k[1] == uid]:
+        seen_business.discard(key)
+    if uid != DEV_ID:
+        dev_ids.discard(uid)
+        save_dev_ids()
+
+
 PLAYER_EMOJI = ["🔴", "🔵", "🟢", "🟠", "🟣", "🟡", "⚫", "⚪"]
 PLAYER_LETTER = "ABCDEFGH"
 
@@ -5083,6 +5116,11 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
         send_message(chat_id, "Чат: <code>%s</code>\nТы: <code>%s</code> (%s)" %
                      (chat_id, uid, html.escape(name)))
         return True
+    if cmd in ("deletedata", "deldata", "forgetme", "erase"):
+        erase_user_data(uid)
+        send_message(chat_id, "🗑 Готово: всё, что бот о тебе хранил (статистика, XP, победы, "
+                              "муты и временные данные), удалено. Твой Telegram-аккаунт при этом не трогается.")
+        return True
     if cmd in ("buttons", "btnmode"):
         if not is_private:
             send_message(chat_id, "⌨️ Кнопочный режим — в личке с ботом.")
@@ -6923,6 +6961,10 @@ def handle_business_message(msg):
         return
     if cmd == "id":
         send_message(chat_id, "Чат: <code>%s</code>\nТы: <code>%s</code>" % (chat_id, uid), business=conn)
+        return
+    if cmd in ("deletedata", "deldata", "forgetme", "erase"):
+        erase_user_data(uid)
+        send_message(chat_id, "🗑 Данные о тебе в боте удалены.", business=conn)
         return
     if cmd in ("antimuteme", "countermute"):
         had = muted.pop((chat_id, uid), None)
