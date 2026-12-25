@@ -6833,8 +6833,8 @@ def handle_chat_member(cm):
             and new.get("status") == "restricted" and not new.get("can_send_messages", True)):
         muted.pop((chat_id, uid), None)
         save_muted()
-        api_call("restrictChatMember", {"chat_id": chat_id, "user_id": uid,
-                                        "permissions": FULL_PERMS})
+        lifted = api_call("restrictChatMember", {"chat_id": chat_id, "user_id": uid,
+                                                 "permissions": FULL_PERMS})
         actor = cm.get("from") or {}
         aid = actor.get("id")
         counter = ""
@@ -6846,8 +6846,9 @@ def handle_chat_member(cm):
                                             "permissions": {"can_send_messages": False},
                                             "until_date": int(time.time()) + 600})
             counter = " Атакующий %s сам в супермуте на 10 мин." % html.escape(aname)
-        send_message(chat_id, "🛡 Автоантимут: владельца пытались замутить — ограничение снято "
-                              "автоматически.%s" % counter)
+        verdict = "ограничение снято автоматически" if lifted else \
+            "снять не вышло: нашему боту нужен админ с правом «Ограничивать участников»"
+        send_message(chat_id, "🛡 Автоантимут: владельца пытались замутить — %s.%s" % (verdict, counter))
         return
     if new.get("status") != "restricted" or new.get("can_send_messages", True):
         return
