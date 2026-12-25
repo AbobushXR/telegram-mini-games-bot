@@ -1147,6 +1147,18 @@ def test_nuke_animation():
     finally:
         bot.play_frames, bot.api_call, bot.send_message = orig
         bot.muted.pop((-5, 2), None)
+    # the supermute announcement uses the requested wording
+    sent_texts = []
+    orig2 = (bot.api_call, bot.send_message)
+    bot.api_call = lambda *a, **k: {"status": "member"}
+    bot.send_message = lambda chat_id, text, kb=None, business=None: sent_texts.append(text) or True
+    try:
+        bot.apply_supermute(-5, 2, "SenseTheVR", mins=10)
+    finally:
+        bot.api_call, bot.send_message = orig2
+        bot.muted.pop((-5, 2), None)
+    assert sent_texts and "нахуй мут на 10 мин после ядерки" in sent_texts[0]
+    assert "Каждое сообщение удаляется" in sent_texts[0] and "взорвётся" in sent_texts[0]
     # in a conversation (business chat) a self-nuke super-mutes the owner too,
     # and his following messages get deleted; a contact cannot nuke the owner
     orig2 = (bot.play_frames, bot.api_call, bot.send_message, bot.business_owner)

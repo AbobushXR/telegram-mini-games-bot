@@ -4747,7 +4747,8 @@ def apply_supermute(chat_id, target_id, target_name, mins=10, business=None):
         api_call("restrictChatMember", {"chat_id": chat_id, "user_id": target_id,
                                         "permissions": {"can_send_messages": False},
                                         "until_date": until})
-    send_message(chat_id, "🤐 %s в СУПЕРМУТЕ на %d мин после ядерки. Каждое сообщение удаляется."
+    send_message(chat_id, "🤐 СУПЕРМУТ! %s, нахуй мут на %d мин после ядерки. "
+                         "Каждое сообщение удаляется. И нахуй взорвётся! 💥"
                  % (html.escape(target_name), max(1, int(mins))), business=business)
     return True
 
