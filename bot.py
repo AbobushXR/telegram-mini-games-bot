@@ -4775,6 +4775,18 @@ def shield_enabled(chat_id):
     return chat_id not in shield_disabled
 
 
+def shield_reflect(chat_id, attacker_id, attacker_name, kind="mute", mins=10,
+                   business=None, counter_nuke=False):
+    """Reflected attack: the attacker's own words, the shield flare-up, then
+    the same kind of strike lands back on the attacker."""
+    send_message(chat_id, "💬 «Это моё владение. У него слишком много ауры для мута, "
+                          "но я попытаюсь…» — %s" % html.escape(attacker_name), business=business)
+    send_message(chat_id, "🛡 Владелец отразил атаку!", business=business)
+    if counter_nuke:
+        play_frames(chat_id, nuke_frames(), 0.65, business=business)
+    apply_supermute(chat_id, attacker_id, attacker_name, mins=mins, business=business)
+
+
 def play_nuke(chat_id, launcher_id, launcher_name, target_id, target_name,
               mins=10, business=None):
     """Play the explosion, then automatically super-mute the target.
@@ -4787,8 +4799,8 @@ def play_nuke(chat_id, launcher_id, launcher_name, target_id, target_name,
         if business and not shield_enabled(chat_id):
             send_message(chat_id, "🛡 Владельца ядеркой не замутить.", business=business)
             return
-        send_message(chat_id, "🛡 Щит владельца: попытка ядерки отражена!", business=business)
-        apply_supermute(chat_id, launcher_id, launcher_name, mins=mins, business=business)
+        shield_reflect(chat_id, launcher_id, launcher_name, kind="nuke", mins=mins,
+                       business=business, counter_nuke=True)
         return
     # self-nuke in a conversation: the owner mutes himself, his messages get deleted
     # (he can lift it anytime with /antimuteme)
@@ -5484,8 +5496,7 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
         if (DEV_ID is not None and tid == DEV_ID and uid != DEV_ID
                 and cmd in ("warn", "mute", "supermute")):
             # owner shield: muting the bot owner backfires onto the attacker
-            send_message(chat_id, "🛡 Щит владельца: попытка мута отражена!")
-            apply_supermute(chat_id, uid, name, mins=10)
+            shield_reflect(chat_id, uid, name, kind=cmd, mins=10)
             return True
         if cmd in ("warn", "unwarn", "warns"):
             if cmd == "warns" and not tid:
@@ -7019,8 +7030,7 @@ def handle_business_message(msg):
         if owner is not None and uid != owner:
             if cmd in ("mute", "supermute") and shield_enabled(chat_id):
                 # attack reflected: the would-be muter gets supermuted instead
-                send_message(chat_id, "🛡 Щит владельца: попытка мута отражена!", business=conn)
-                apply_supermute(chat_id, uid, name, mins=10, business=conn)
+                shield_reflect(chat_id, uid, name, kind=cmd, mins=10, business=conn)
             else:
                 send_message(chat_id, "🛡 Мут может ставить только владелец аккаунта.", business=conn)
             return

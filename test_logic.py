@@ -1214,6 +1214,7 @@ def test_owner_shield():
              "from": {"id": 99, "first_name": "Bob"}, "text": "/mute@MySuperGame2026_bot",
              "reply_to_message": {"from": {"id": 77, "first_name": "Owner"}}})
         assert (10, 99) in bot.muted
+        assert any("владение" in t for t in sent) and any("отразил атаку" in t for t in sent)
         # nuke onto the owner reflects too
         bot.muted.clear()
         bot.play_nuke(10, 99, "Bob", 77, "Owner", mins=10, business="c")
