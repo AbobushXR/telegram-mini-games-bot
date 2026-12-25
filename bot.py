@@ -2011,6 +2011,7 @@ def menu_keyboard():
         [btn("⭕ Крестики-нолики", "game:ttt"), btn("🎮 Пакман", "game:pacman")],
         [btn("🔤 Виселица", "game:hangman"), btn("💣 Сапёр", "game:mines"), btn("2️⃣ 2048", "game:g2048")],
         [btn("🕵️ Шпион", "game:spyfall")],
+        [btn_url("🌍 360° Угадай страну", GEO360_URL)],
         [btn("── 3D игры ──", "noop")],
         [btn("🕹 3D Тоннель", "game:tunnel"), btn("🏎 3D Гонка", "game:race")],
         [btn("👁 3D Лабиринт", "game:maze3d")],
@@ -4939,6 +4940,16 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
     if cmd == "convert":
         threading.Thread(target=process_convert, args=(chat_id, text), daemon=True).start()
         return True
+    if cmd == "geo360":
+        if is_private:
+            send_message(chat_id, "🌍 Нажми кнопку ниже — откроется 360° панорама. Крути её пальцем и угадай страну!",
+                         kb={"keyboard": [[{"text": "🌍 Играть 360°",
+                                            "web_app": {"url": GEO360_URL}}]],
+                             "resize_keyboard": True})
+        else:
+            send_message(chat_id, "🌍 360° «Угадай страну» — игра в отдельном экране:",
+                         kb([[btn_url("🌍 Играть 360°", GEO360_URL)]]))
+        return True
     if cmd == "poll":
         rest = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
         parts = [p.strip() for p in rest.split("|") if p.strip()]
@@ -6789,6 +6800,10 @@ def handle_business_message(msg):
             fn = process_ai_image if cmd in ("aiimage", "aipic") else process_ai
             threading.Thread(target=fn, args=(chat_id, content[:2000], conn), daemon=True).start()
         return
+    if cmd == "geo360":
+        send_message(chat_id, "🌍 360° «Угадай страну» — игра в отдельном экране:",
+                     kb([[btn_url("🌍 Играть 360°", GEO360_URL)]]), business=conn)
+        return
     if cmd in ("aivideo", "videogen", "genvideo"):
         if not attached_photo(msg):
             api_call("deleteBusinessMessages",
@@ -6940,6 +6955,111 @@ def wa_handle(msg):
 
 # ---------------------------------------------------------------- health server (free hosts)
 
+GEO360_URL = "https://mysupergame2026-bot.onrender.com/geo360"
+
+GEO360_HTML = """<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>360° Угадай страну</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pannellum@2.5.7/build/pannellum.css"/>
+<script src="https://cdn.jsdelivr.net/npm/pannellum@2.5.7/build/pannellum.js"></script>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;overflow:hidden;background:#000;font-family:system-ui,sans-serif;color:#fff}
+  #pano{position:absolute;inset:0}
+  #hud{position:absolute;left:0;right:0;bottom:0;padding:10px;background:linear-gradient(transparent,rgba(0,0,0,.85))}
+  #hud .row{display:flex;gap:8px;align-items:center}
+  select,button{flex:1;padding:12px;border-radius:10px;border:none;font-size:16px}
+  select{background:#fff;color:#000}
+  button{background:#2aabee;color:#fff;font-weight:600}
+  #msg{text-align:center;min-height:44px;font-size:15px;margin-bottom:8px;text-shadow:0 1px 3px #000}
+  #top{position:absolute;top:0;left:0;right:0;padding:10px;text-align:center;font-weight:600;text-shadow:0 1px 4px #000}
+  #hintBtn{flex:0 0 auto;background:#444}
+</style>
+</head>
+<body>
+<div id="pano"></div>
+<div id="top">🌍 Раунд <span id="round">1</span>/5 · Очки: <span id="score">0</span></div>
+<div id="hud">
+  <div id="msg">Крути панораму пальцем и угадай страну 👇</div>
+  <div class="row">
+    <select id="country"></select>
+    <button id="hintBtn">💡</button>
+    <button id="go">Готово</button>
+  </div>
+</div>
+<script>
+var LOCS = [
+ {img:"https://thumb.wikimedia.org/wikipedia/commons/thumb/7/7c/Au_March%C3%A9_de_la_Butte%2C_Paris_April_2007.jpg/3840px-Au_March%C3%A9_de_la_Butte%2C_Paris_April_2007.jpg", country:"Франция", city:"Париж", hint:"Рынок на холме Монмартр, французские вывески"},
+ {img:"https://thumb.wikimedia.org/wikipedia/commons/thumb/8/89/360_degree_panorama_-_Shinjuku_busta_and_Shinjuku_station_south_Dec16_2020.jpeg/3840px-360_degree_panorama_-_Shinjuku_busta_and_Shinjuku_station_south_Dec16_2020.jpeg", country:"Япония", city:"Токио", hint:"Станция Синдзюку, японские таблички и иероглифы"},
+ {img:"https://thumb.wikimedia.org/wikipedia/commons/thumb/5/50/Alcazar_de_Toledo_y_Academia_de_Infanter%C3%ADa.jpg/3840px-Alcazar_de_Toledo_y_Academia_de_Infanter%C3%ADa.jpg", country:"Испания", city:"Толедо", hint:"Крепость Алькасар в старом Толедо"},
+ {img:"https://thumb.wikimedia.org/wikipedia/commons/thumb/6/64/Potsdamer_Platz%2C_Berlin%2C_360x180%2C_160403%2C_ako.jpg/3840px-Potsdamer_Platz%2C_Berlin%2C_360x180%2C_160403%2C_ako.jpg", country:"Германия", city:"Берлин", hint:"Площадь Потсдам-платц в Берлине"},
+ {img:"https://thumb.wikimedia.org/wikipedia/commons/thumb/9/9e/Basel_Martinsgasse_Panorama.jpg/3840px-Basel_Martinsgasse_Panorama.jpg", country:"Швейцария", city:"Базель", hint:"Узкая улочка Мартинсгассе в Базеле"},
+ {img:"https://thumb.wikimedia.org/wikipedia/commons/thumb/6/6f/Kings_Cross_Railway_Station_Concourse_360x180%2C_London%2C_UK_-_Diliff.jpg/3840px-Kings_Cross_Railway_Station_Concourse_360x180%2C_London%2C_UK_-_Diliff.jpg", country:"Великобритания", city:"Лондон", hint:"Станция Кингс-Кросс в Лондоне"},
+ {img:"https://thumb.wikimedia.org/wikipedia/commons/thumb/a/a3/St._Gertrude_Old_Church_%28Riga%29.jpg/3840px-St._Gertrude_Old_Church_%28Riga%29.jpg", country:"Латвия", city:"Рига", hint:"Старая церковь Гертруды в Риге"},
+ {img:"https://thumb.wikimedia.org/wikipedia/commons/thumb/7/7d/Tallinn%2C_Estonia_%E2%80%93_Vanalinn%2C_Vene_%E2%80%93_2024-05-03_01.jpg/3840px-Tallinn%2C_Estonia_%E2%80%93_Vanalinn%2C_Vene_%E2%80%93_2024-05-03_01.jpg", country:"Эстония", city:"Таллин", hint:"Старый город Таллина, улица Вене"}
+];
+var COUNTRIES = ["Франция","Япония","Испания","Германия","Швейцария","Великобритания","Латвия","Эстония",
+                 "США","Италия","Нидерланды","Австрия","Польша","Финляндия","Швеция","Канада"];
+var tg = window.Telegram && window.Telegram.WebApp;
+if (tg) { tg.expand(); }
+var order = LOCS.map(function(_, i){ return i; }).sort(function(){ return Math.random() - 0.5; }).slice(0, 5);
+var round = 0, score = 0, viewer = null, usedHint = false;
+var sel = document.getElementById('country');
+COUNTRIES.forEach(function(c){ var o = document.createElement('option'); o.value = c; o.textContent = c; sel.appendChild(o); });
+function showRound() {
+  usedHint = false;
+  document.getElementById('round').textContent = round + 1;
+  document.getElementById('score').textContent = score;
+  document.getElementById('msg').textContent = 'Крути панораму пальцем и угадай страну 👇';
+  document.getElementById('go').textContent = 'Готово';
+  if (viewer && viewer.destroy) { try { viewer.destroy(); } catch(e) {} }
+  viewer = pannellum.viewer('pano', {
+    type: 'equirectangular', panorama: LOCS[order[round]].img,
+    autoLoad: true, autoRotate: -0.4, showControls: false, compass: true
+  });
+}
+document.getElementById('hintBtn').onclick = function() {
+  if (usedHint) return;
+  usedHint = true;
+  score = Math.max(0, score - 200);
+  document.getElementById('score').textContent = score;
+  document.getElementById('msg').textContent = '💡 ' + LOCS[order[round]].hint + ' (-200)';
+};
+document.getElementById('go').onclick = function() {
+  var loc = LOCS[order[round]];
+  if (document.getElementById('go').dataset.next) {
+    round++;
+    if (round >= order.length) {
+      document.getElementById('msg').textContent = '🏁 Игра окончена! Твой счёт: ' + score;
+      document.getElementById('go').textContent = 'Играть снова';
+      document.getElementById('go').dataset.next = '';
+      order = LOCS.map(function(_, i){ return i; }).sort(function(){ return Math.random() - 0.5; }).slice(0, 5);
+      round = 0; score = 0;
+      showRound();
+      return;
+    }
+    document.getElementById('go').dataset.next = '';
+    showRound();
+    return;
+  }
+  var ok = sel.value === loc.country;
+  if (ok) score += 1000;
+  document.getElementById('score').textContent = score;
+  document.getElementById('msg').textContent = (ok ? '🎉 Верно! Это ' : '❌ Не то. Это ') + loc.city + ', ' + loc.country;
+  document.getElementById('go').textContent = 'Дальше ▶';
+  document.getElementById('go').dataset.next = '1';
+};
+showRound();
+</script>
+</body>
+</html>
+"""
+
+
 SITE_HTML = """<!doctype html>
 <html lang="ru">
 <head>
@@ -6993,6 +7113,9 @@ class HealthHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path.startswith("/geo360"):  # 360° guess-the-country WebApp game
+            self._send(GEO360_HTML.encode("utf-8"), "text/html; charset=utf-8")
+            return
         if self.path.startswith("/whatsapp"):  # Meta webhook verification handshake
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             mode = (qs.get("hub.mode") or [""])[0]

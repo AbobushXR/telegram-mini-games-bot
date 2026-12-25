@@ -1061,6 +1061,14 @@ def test_spy_quest_convert():
     assert "Ясно" in bot.WEATHER_CODES[0]
 
 
+def test_geo360_page():
+    assert "pannellum.viewer" in bot.GEO360_HTML
+    for c in ("Франция", "Япония", "Германия", "Эстония"):
+        assert c in bot.GEO360_HTML
+    urls = [b.get("url") for row in bot.menu_keyboard()["inline_keyboard"] for b in row]
+    assert bot.GEO360_URL in urls
+
+
 def test_secretary_instruction():
     bot.BOT_USERNAME = "MySuperGame2026_bot"
     t = bot.secretary_text()
@@ -1234,6 +1242,7 @@ if __name__ == "__main__":
     test_clear_chat(); print("clear chat OK")
     test_connect_group(); print("connect to group OK")
     test_secretary_instruction(); print("secretary instruction OK")
+    test_geo360_page(); print("geo360 page OK")
     test_spy_quest_convert(); print("spyfall + quest + convert OK")
     test_mcfont(); print("mcfont OK")
     test_blocktext(); print("blocktext OK")
