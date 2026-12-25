@@ -1219,6 +1219,35 @@ def test_owner_shield():
         bot.muted.clear()
         bot.play_nuke(10, 99, "Bob", 77, "Owner", mins=10, business="c")
         assert (10, 99) in bot.muted and (10, 77) not in bot.muted
+        # automatic anti-mute in a group: restricting the owner is lifted
+        # automatically and the attacker gets supermuted instead
+        bot.muted.clear()
+        bot.autoantimute_disabled.discard(-5)
+        bot.BOT_ID = 999
+        bot.handle_chat_member(
+            {"chat": {"id": -5}, "from": {"id": 55, "first_name": "Ataka", "username": "ataka"},
+             "old_chat_member": {"status": "member"},
+             "new_chat_member": {"status": "restricted", "can_send_messages": False,
+                                 "user": {"id": 8847753379, "first_name": "Owner"}}})
+        assert (-5, 55) in bot.muted and (-5, 8847753379) not in bot.muted
+        assert any("Автоантимут" in t for t in sent)
+        bot.BOT_ID = None
+        # conversations: the owner's deleted messages come back automatically,
+        # even without /antimute restore mode
+        bot.restore_mode.pop(10, None)
+        bot.autoantimute_disabled.discard(10)
+        bot.business_cache[(10, 6)] = ("Me", "моё сообщение", time.time(), 77)
+        before = len(sent)
+        bot.handle_deleted_business_messages({"business_connection_id": "c", "chat": {"id": 10},
+                                              "message_ids": [6]})
+        assert any("моё сообщение" in t for t in sent[before:])
+        bot.autoantimute_disabled.add(10)
+        bot.business_cache[(10, 7)] = ("Me", "не возвращай", time.time(), 77)
+        before = len(sent)
+        bot.handle_deleted_business_messages({"business_connection_id": "c", "chat": {"id": 10},
+                                              "message_ids": [7]})
+        assert not any("не возвращай" in t for t in sent[before:])
+        bot.autoantimute_disabled.discard(10)
         # shield off: business mute attempt is just refused, no counter-supermute
         bot.shield_disabled.add(10)
         bot.muted.clear()

@@ -76,6 +76,7 @@ matnice = {}              # chat_id -> True when bad words are answered nicely
 mat_warned = {}           # (chat_id, user_id) -> ts of last warning
 antimute = {}             # chat_id -> set(user_ids) that get auto-unmuted
 shield_disabled = set()   # business chat_ids where the owner shield is turned off
+autoantimute_disabled = set()  # chat_ids where automatic owner anti-mute is off
 warns = {}                # (chat_id, user_id) -> count (3 = auto-mute)
 link_filter = set()       # chat_ids deleting links from non-admins
 captcha_on = set()        # chat_ids with new-member captcha
@@ -5352,14 +5353,21 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
     if cmd == "rules":
         send_message(chat_id, "📜 <b>Правила чата</b>\n%s" % html.escape(rules_map.get(chat_id) or "Не заданы."))
         return True
-    if cmd in ("links", "captcha", "setrules", "trigger"):
+    if cmd in ("links", "captcha", "setrules", "trigger", "autoantimute"):
         if is_private:
             send_message(chat_id, "🛠 Это для групп.")
             return True
         if not is_chat_admin(chat_id, uid):
             send_message(chat_id, "🛡 Только админ чата.")
             return True
-        if cmd in ("links", "captcha"):
+        if cmd == "autoantimute":
+            if arg.lower() in ("off", "выкл", "0"):
+                autoantimute_disabled.add(chat_id)
+            else:
+                autoantimute_disabled.discard(chat_id)
+            send_message(chat_id, "🛡 Автоантимут владельца: <b>%s</b>" %
+                         ("выключен ❌" if chat_id in autoantimute_disabled else "включён ✅"))
+        elif cmd in ("links", "captcha"):
             store = link_filter if cmd == "links" else captcha_on
             if arg.lower() in ("on", "вкл", "1"):
                 store.add(chat_id)
@@ -6810,7 +6818,7 @@ def handle_chat_member(cm):
     old = cm.get("old_chat_member") or {}
     user = new.get("user") or {}
     uid = user.get("id")
-    if (chat_id in captcha_on and uid and not user.get("is_bot")
+    if (chat_id in captcha_on and uid and uid != DEV_ID and not user.get("is_bot")
             and old.get("status") not in ("member", "restricted", "administrator", "creator")
             and new.get("status") in ("member", "restricted")):
         captcha_pending.add((chat_id, uid))
@@ -6818,6 +6826,28 @@ def handle_chat_member(cm):
                                         "permissions": {"can_send_messages": False}})
         send_message(chat_id, "🤖 <b>%s</b>, нажми кнопку, чтобы писать в чате:" % html.escape(user.get("first_name") or "?"),
                      kb([[btn("✅ Я не бот", "captcha:%d" % uid)]]))
+        return
+    # automatic anti-mute: muting the bot owner never sticks; the attacker
+    # (whoever restricted him — admin or another bot) gets a supermute instead
+    if (DEV_ID is not None and uid == DEV_ID and chat_id not in autoantimute_disabled
+            and new.get("status") == "restricted" and not new.get("can_send_messages", True)):
+        muted.pop((chat_id, uid), None)
+        save_muted()
+        api_call("restrictChatMember", {"chat_id": chat_id, "user_id": uid,
+                                        "permissions": FULL_PERMS})
+        actor = cm.get("from") or {}
+        aid = actor.get("id")
+        counter = ""
+        if aid and aid not in (uid, BOT_ID, 777000):
+            aname = ("@" + actor["username"]) if actor.get("username") else (actor.get("first_name") or "атакующий")
+            muted[(chat_id, aid)] = int(time.time()) + 600
+            save_muted()
+            api_call("restrictChatMember", {"chat_id": chat_id, "user_id": aid,
+                                            "permissions": {"can_send_messages": False},
+                                            "until_date": int(time.time()) + 600})
+            counter = " Атакующий %s сам в супермуте на 10 мин." % html.escape(aname)
+        send_message(chat_id, "🛡 Автоантимут: владельца пытались замутить — ограничение снято "
+                              "автоматически.%s" % counter)
         return
     if new.get("status") != "restricted" or new.get("can_send_messages", True):
         return
@@ -6858,12 +6888,12 @@ def business_owner(conn):
 
 
 def handle_deleted_business_messages(upd):
-    """Anti-mute in conversations: bring back YOUR deleted messages only."""
+    """Auto anti-mute in conversations: YOUR deleted messages always come back
+    (unless auto-antimute is switched off in this chat)."""
     conn = upd.get("business_connection_id")
     chat_id = (upd.get("chat") or {}).get("id")
-    if not restore_mode.get(chat_id):
-        return
     owner = business_owner(conn)
+    auto_ok = restore_mode.get(chat_id) or chat_id not in autoantimute_disabled
     for mid in upd.get("message_ids") or []:
         item = business_cache.pop((chat_id, mid), None)
         if not item:
@@ -6872,6 +6902,8 @@ def handle_deleted_business_messages(upd):
         if time.time() - ts > 900:  # too old to bother
             continue
         if owner is None or sender_id != owner:  # only your own messages come back
+            continue
+        if not auto_ok:
             continue
         send_message(chat_id, "♻️ Возвращаю ваше удалённое сообщение:\n%s" %
                      html.escape(text), business=conn)
@@ -7056,6 +7088,17 @@ def handle_business_message(msg):
         threading.Thread(target=spam_worker,
                          args=(chat_id, n, content[:300], stop, 0.08, conn), daemon=True).start()
         send_message(chat_id, "💣 Спамлю %d раз. Стоп: /spamstop" % n, business=conn)
+        return
+    if cmd == "autoantimute":
+        if owner is not None and uid != owner:
+            return
+        if arg.lower() in ("off", "выкл", "0"):
+            autoantimute_disabled.add(chat_id)
+            send_message(chat_id, "🛡 Автоантимут выключен в этой переписке.", business=conn)
+        else:
+            autoantimute_disabled.discard(chat_id)
+            send_message(chat_id, "🛡 Автоантимут включён: твои удалённые сообщения возвращаются "
+                                  "автоматически.", business=conn)
         return
     if cmd == "shield":
         if owner is not None and uid != owner:
