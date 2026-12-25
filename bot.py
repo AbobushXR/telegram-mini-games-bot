@@ -80,6 +80,11 @@ shield_disabled = set()   # business chat_ids where the owner shield is turned o
 shield_muted = set()      # hard supermutes (shield/nuke): restore-mode must not spare them
 autoantimute_disabled = set()  # chat_ids where automatic owner anti-mute is off
 smerte_chats = set()      # chat_ids where ☠️ С.М.Е.Р.Т. (absolute owner protection) is on
+lockdown_state = {}       # chat_id -> until timestamp (chat closed: only admins can write)
+lockdown_timers = {}      # chat_id -> threading.Timer for auto-unlock
+mod_log = {}               # chat_id -> [(ts, text)]: moderation audit log (ephemeral)
+punish_targets = {}       # (chat_id, user_id) -> display name for the /punish buttons
+MAX_MUTE_MIN = 43200      # 30 days max for a mute/supermute/blackhole
 warns = {}                # (chat_id, user_id) -> count (3 = auto-mute)
 link_filter = set()       # chat_ids deleting links from non-admins
 captcha_on = set()        # chat_ids with new-member captcha
@@ -2012,14 +2017,19 @@ ALL_COMMANDS_TEXT = (
     "<b>🛠 Инструменты (в группе, где бот админ):</b>\n"
     "/mute 10 или /mute — мут + удаление сообщений\n"
     "/supermute — мут на сутки\n"
-    "/unmute /ban /unban 12345678 /muted\n"
+    "/unmute /ban /unban 12345678 /kick /muted\n"
+    "/punish — панель наказаний кнопками (мут 10 мин/1 час/1 день, чёрная дыра, ядерка, кик, размутить)\n"
     "/del /pin /unpin\n"
     "/antispam on|off — автоудаление спама\n"
     "/mat on|off — удалять мат\n"
     "/matnice on|off — добрая замена мата\n"
     "/antimute — защита от мута (ответь на сообщение)\n"
     "/s_m_e_r_t — ☠️ С.М.Е.Р.Т.: абсолютная защита владельца в этом чате\n"
-    "/slow 10 или /slow off — медленный режим\n\n"
+    "/slow 10 или /slow off — медленный режим\n"
+    "/blackhole 7д — 🕳 Чёрная дыра: анимация + супермут на неделю (/дыра)\n"
+    "/lockdown 10 /unlock — 🔒 закрыть чат для всех, кроме админов (/muteall)\n"
+    "/mutelog 10 — 📜 журнал модерации этого чата\n"
+    "⏱ /mute /supermute /nuke /blackhole понимают 30с / 30м / 2ч / 1ч30м / 1д / 1н\n\n"
     "<b>💣 Спам:</b>\n"
     "/spam 5 текст (1–100) /spamstop\n\n"
     "<b>✨ Эффекты:</b>\n"
@@ -2166,7 +2176,7 @@ def tools_keyboard():
         [btn("ℹ️ Мой ID", "tool:id"), btn("🏓 Пинг", "tool:ping"), btn("⏱ Аптайм", "tool:uptime")],
         [btn("🔊 Озвучить текст", "fxp:voice")],
         [btn("🧹 Антиспам вкл/выкл", "tool:antispam"), btn("🤬 Мат вкл/выкл", "tool:mat")],
-        [btn("🧹 Очистить чат", "tool:clear")],
+        [btn("🧹 Очистить чат", "tool:clear"), btn("👊 Наказания кнопками", "tool:punish")],
         [btn("🤖 Подключить в переписках", "tool:secretary")],
         [btn("📜 Все команды", "allcmds")],
     ])
@@ -2179,7 +2189,12 @@ TOOLS_TEXT = (
     "<code>/supermute</code> — супер-мут на сутки: каждое слово удаляется\n"
     "<code>/unmute</code> — снять мут\n"
     "<code>/muted</code> — кто сейчас в муте\n"
-    "<code>/ban</code> / <code>/unban 123456789</code>\n"
+    "<code>/blackhole 7д</code> (или /дыра) — 🕳 ЧЁРНАЯ ДЫРА: эпичная анимация + супермут на неделю (длительность: 30м, 2ч, 1д, 1н)\n"
+    "<code>/lockdown 10</code> / <code>/unlock</code> (или /muteall) — 🔒 закрыть чат: писать смогут только админы, автооткрытие через N мин\n"
+    "<code>/mutelog 10</code> — 📜 журнал модерации: кто кого мутил, ядерки, отражения\n"
+    "⏱ Длительности везде: <code>10</code> (мин), <code>30с</code>, <code>30м</code>, <code>2ч</code>, <code>1ч30м</code>, <code>1д</code>, <code>1н</code> — в /mute, /supermute, /nuke, /blackhole\n"
+    "<code>/ban</code> / <code>/unban 123456789</code> / <code>/kick</code> — кик из группы\n"
+    "<code>/punish</code> — 👊 панель наказаний кнопками: мут 10 мин / 1 час / 1 день, чёрная дыра, ядерка, кик, размутить (ответь на сообщение)\n"
     "<code>/del</code> — удалить сообщение\n"
     "<code>/pin</code> / <code>/unpin</code>\n\n"
     "<b>💣 Спам и порядок:</b>\n"
@@ -4908,6 +4923,7 @@ def apply_supermute(chat_id, target_id, target_name, mins=10, business=None):
     muted[(chat_id, target_id)] = until
     shield_muted.add((chat_id, target_id))  # nuke supermute sticks even in restore mode
     save_muted()
+    log_mod(chat_id, "🤐 Супермут: %s на %s" % (target_name, format_duration(mins)))
     if chat_id < 0 and not business:
         api_call("restrictChatMember", {"chat_id": chat_id, "user_id": target_id,
                                         "permissions": {"can_send_messages": False},
@@ -4928,7 +4944,11 @@ def normalize_cmd(raw):
     compact = c.replace(".", "").replace("_", "")
     if compact in ("смерт", "смёрт", "smert", "smerte"):
         return "smert"
-    return {"мут": "mute", "супермут": "supermute", "ядерка": "nuke"}.get(c, c)
+    aliases = {"мут": "mute", "супермут": "supermute", "ядерка": "nuke",
+               "дыра": "blackhole", "чёрнаядыра": "blackhole", "чернаядыра": "blackhole",
+               "закрыть": "lockdown", "локдаун": "lockdown",
+               "открыть": "unlock", "журнал": "mutelog", "лог": "mutelog"}
+    return aliases.get(c) or aliases.get(compact) or c
 
 
 SMERTE_ON_TEXT = (
@@ -4966,6 +4986,328 @@ def deactivate_smerte(chat_id, business=None):
                  business=business)
 
 
+def parse_duration(arg, default=10, hi=10080):
+    """Mute duration in minutes: '10' = 10 min, '30с', '30м', '2ч', '1ч30м',
+    '1д', '1н' (week), '2h', '1d'. Anything unparseable -> default."""
+    s = (arg or "").strip().lower().replace(" ", "")
+    if not s:
+        return max(1, min(default, hi))
+    if s.isdigit():
+        return max(1, min(int(s), hi))
+    units = {"с": 1 / 60, "s": 1 / 60, "мин": 1, "м": 1, "m": 1, "ч": 60, "h": 60,
+             "д": 1440, "d": 1440, "н": 10080, "w": 10080}
+    total = 0.0
+    for num, unit in re.findall(r"(\d+)(мин|м|m|ч|h|д|d|н|w|с|s)", s):
+        total += int(num) * units[unit]
+    if total <= 0:
+        return max(1, min(default, hi))
+    return max(1, min(int(round(total)), hi))
+
+
+def format_duration(mins):
+    mins = max(1, int(mins))
+    if mins < 60:
+        return "%d мин" % mins
+    days, rem = divmod(mins, 1440)
+    hours, minutes = divmod(rem, 60)
+    parts = []
+    if days:
+        parts.append("%d д" % days)
+    if hours:
+        parts.append("%d ч" % hours)
+    if minutes and not days:
+        parts.append("%d мин" % minutes)
+    return " ".join(parts)
+
+
+MAX_MOD_LOG = 100
+
+
+def log_mod(chat_id, text):
+    """Remember a moderation action for /mutelog (ephemeral, per chat)."""
+    items = mod_log.setdefault(chat_id, [])
+    items.append((time.time(), text))
+    del items[:-MAX_MOD_LOG]
+
+
+def mod_log_text(chat_id, arg=""):
+    n = clamp_count(arg, default=10, lo=1, hi=50)
+    items = mod_log.get(chat_id) or []
+    if not items:
+        return "📜 Журнал модерации пуст."
+    lines = ["📜 <b>Журнал модерации</b> (последние %d):" % min(n, len(items))]
+    for ts, entry in items[-n:]:
+        stamp = datetime.datetime.fromtimestamp(ts).strftime("%d.%m %H:%M")
+        lines.append("• %s — %s" % (stamp, html.escape(entry)))
+    return "\n".join(lines)
+
+
+def blackhole_frames():
+    chars = ["🕳", "🌀", "⚫", "✨", "🌌"]
+    frames = ["🕳 <b>ЧЁРНАЯ ДЫРА ОТКРЫВАЕТСЯ…</b>"]
+    for k in range(5):
+        rows = []
+        for y in range(5):
+            row = []
+            for x in range(5):
+                d = abs(x - 2) + abs(y - 2)
+                row.append("🕳" if d == 0 else chars[(k + d) % len(chars)])
+            rows.append("".join(row))
+        frames.append("\n".join(rows))
+    frames.append("💫 <b>ВСЁ ЗАСАСЫВАЕТ В ЧЁРНУЮ ДЫРУ!</b> 💫")
+    frames.append("🕳 <b>ЧЁРНАЯ ДЫРА ЗАКРЫТА.</b>")
+    return frames
+
+
+def play_blackhole(chat_id, launcher_id, launcher_name, target_id, target_name,
+                    mins=10080, business=None):
+    """Epic black-hole animation, then a long supermute of the target."""
+    play_frames(chat_id, blackhole_frames(), 0.55, business=business)
+    protected = business_owner(business) if business else DEV_ID
+    if protected is not None and target_id == protected and launcher_id != protected:
+        if business and not shield_enabled(chat_id):
+            send_message(chat_id, "🛡 Владельца чёрной дырой не замутить.", business=business)
+            return
+        shield_reflect(chat_id, launcher_id, launcher_name, kind="blackhole",
+                       mins=10080, business=business)
+        return
+    if apply_supermute(chat_id, target_id, target_name, mins=mins, business=business):
+        log_mod(chat_id, "🕳 Чёрная дыра: %s на %s" % (target_name, format_duration(mins)))
+        send_message(chat_id, "🕳 <b>ЧЁРНАЯ ДЫРА</b>: %s поглощён на <b>%s</b>. "
+                             "Каждое сообщение исчезает. Выйти досрочно: /antimuteme "
+                             "(в группе — /unmute ответом)." %
+                     (html.escape(target_name), format_duration(mins)), business=business)
+
+
+def start_lockdown(chat_id, mins, by="админ", business=None):
+    """Close a group: only admins can write until /unlock or the timer ends."""
+    old = lockdown_timers.pop(chat_id, None)
+    if old:
+        old.cancel()
+    res = api_call("setChatPermissions", {"chat_id": chat_id,
+                                          "permissions": {"can_send_messages": False}})
+    if not res:
+        send_message(chat_id, "🔒 Не вышло: боту нужно быть админом с правом «Ограничивать участников».",
+                     business=business)
+        return False
+    until = time.time() + mins * 60
+    lockdown_state[chat_id] = until
+    timer = threading.Timer(mins * 60, _auto_unlock, args=(chat_id, until))
+    timer.daemon = True
+    timer.start()
+    lockdown_timers[chat_id] = timer
+    log_mod(chat_id, "🔒 Чат закрыт на %s (%s)" % (format_duration(mins), by))
+    send_message(chat_id, "🔒 <b>ЧАТ ЗАКРЫТ</b> на <b>%s</b>. Писать могут только админы.\n"
+                          "Разблокировать досрочно: /unlock" % format_duration(mins))
+    return True
+
+
+def _auto_unlock(chat_id, until):
+    if lockdown_state.get(chat_id) != until:  # already unlocked or renewed
+        return
+    lift_lockdown(chat_id, automatic=True)
+
+
+def lift_lockdown(chat_id, by="админ", automatic=False):
+    timer = lockdown_timers.pop(chat_id, None)
+    if timer:
+        timer.cancel()
+    lockdown_state.pop(chat_id, None)
+    res = api_call("setChatPermissions", {"chat_id": chat_id, "permissions": FULL_PERMS})
+    if res:
+        log_mod(chat_id, "🔓 Чат открыт (%s)" % ("автоматически" if automatic else by))
+        send_message(chat_id, "🔓 Чат снова открыт." if automatic
+                     else "🔓 Чат открыт (%s)." % html.escape(by))
+    else:
+        send_message(chat_id, "🔓 Не вышло открыть: нужны права админа.")
+    return True
+
+
+def handle_mod_extra(cmd, arg, text, msg, chat_id, uid, name, is_private=False,
+                      business=None, owner=None):
+    """Mute-family extras for both groups and chat-automation conversations:
+    /blackhole, /lockdown, /unlock, /mutelog."""
+    if cmd == "mutelog":
+        if business and owner is not None and uid != owner:
+            return True
+        if not business and not is_private and not is_chat_admin(chat_id, uid):
+            send_message(chat_id, "🛡 Журнал модерации — только админам чата.")
+            return True
+        send_message(chat_id, mod_log_text(chat_id, arg), business=business)
+        return True
+    if cmd in ("lockdown", "unlock"):
+        if business or is_private:
+            send_message(chat_id, "🔒 /lockdown и /unlock работают в группах: чат закрывается, "
+                                  "писать могут только админы.", business=business)
+            return True
+        if not is_chat_admin(chat_id, uid):
+            send_message(chat_id, "🛡 Только админ чата может это делать.")
+            return True
+        if cmd == "unlock" or (arg or "").lower() in ("off", "выкл", "0"):
+            lift_lockdown(chat_id, by=name)
+        else:
+            start_lockdown(chat_id, parse_duration(arg, default=10, hi=1440), by=name)
+        return True
+    if cmd == "blackhole":
+        tid, tname = reply_target(msg)
+        if business:
+            if owner is not None and uid != owner:
+                if shield_enabled(chat_id):
+                    shield_reflect(chat_id, uid, name, kind="blackhole", mins=10080,
+                                    business=business)
+                else:
+                    send_message(chat_id, "🛡 Мут может ставить только владелец аккаунта.",
+                                 business=business)
+                return True
+            if not tid:
+                tid, tname = uid, name
+            if owner is not None and tid == owner:
+                send_message(chat_id, "Себя мутить нельзя 🙂", business=business)
+                return True
+        else:
+            if is_private:
+                send_message(chat_id, "🛠 В личке со мной мутить некого. Чёрная дыра работает "
+                                      "в группах и в переписках.")
+                return True
+            if DEV_ID is not None and tid == DEV_ID and uid != DEV_ID:
+                shield_reflect(chat_id, uid, name, kind="blackhole", mins=10080)
+                return True
+            if not is_chat_admin(chat_id, uid):
+                send_message(chat_id, "🛡 Только админ чата может это делать.")
+                return True
+            if not tid:
+                tid, tname = uid, name
+        mins = parse_duration(arg, default=10080, hi=MAX_MUTE_MIN)
+        threading.Thread(target=play_blackhole,
+                         args=(chat_id, uid, name, tid, tname, mins, business),
+                         daemon=True).start()
+        return True
+    return False
+
+
+PUNISH_ACTIONS = {
+    "m10": ("mute", 10, "🤐 Мут 10 мин"),
+    "m60": ("mute", 60, "🤐 Мут 1 час"),
+    "m1440": ("mute", 1440, "🤐 Мут 1 день"),
+    "hole": ("blackhole", 10080, "🕳 Чёрная дыра (7 дн)"),
+    "nuke": ("nuke", 10, "☢️ Ядерка (10 мин)"),
+    "kick": ("kick", 0, "👢 Кик"),
+    "un": ("unmute", 0, "🔊 Размутить"),
+}
+
+
+def punish_keyboard(target_id, group=True):
+    rows = [[btn("🤐 10 мин", "pun:m10:%d" % target_id),
+             btn("🤐 1 час", "pun:m60:%d" % target_id),
+             btn("🤐 1 день", "pun:m1440:%d" % target_id)],
+            [btn("🕳 Чёрная дыра", "pun:hole:%d" % target_id),
+             btn("☢️ Ядерка", "pun:nuke:%d" % target_id)]]
+    if group:
+        rows.append([btn("👢 Кик", "pun:kick:%d" % target_id),
+                     btn("🔊 Размутить", "pun:un:%d" % target_id)])
+    else:
+        rows.append([btn("🔊 Размутить", "pun:un:%d" % target_id)])
+    return kb(rows)
+
+
+def punish_target_name(chat_id, target):
+    return punish_targets.get((chat_id, target)) or user_names.get(target) or "участник"
+
+
+def handle_punish_callback(data, cb_id, chat_id, uid, name, cq):
+    """Buttons of the /punish panel: mute 10m/1h/1d, blackhole, nuke, kick, unmute."""
+    parts = data.split(":")
+    action = parts[1] if len(parts) > 2 else ""
+    try:
+        target = int(parts[2])
+    except (IndexError, ValueError):
+        answer_callback(cb_id, "Ошибка кнопки")
+        return
+    info = PUNISH_ACTIONS.get(action)
+    if not info:
+        answer_callback(cb_id, "Неизвестное действие")
+        return
+    kind, mins, label = info
+    conn = cq.get("business_connection_id")
+    owner = business_owner(conn) if conn else None
+    if conn:
+        if owner is not None and uid != owner:
+            answer_callback(cb_id, "🛡 Только владелец аккаунта", alert=True)
+            return
+    else:
+        if chat_id > 0 or not is_chat_admin(chat_id, uid):
+            answer_callback(cb_id, "🛡 Только админ чата", alert=True)
+            return
+        if target == DEV_ID and uid != DEV_ID:
+            answer_callback(cb_id, "🛡 Владельца наказать нельзя", alert=True)
+            return
+    if target == uid or (owner is not None and target == owner):
+        answer_callback(cb_id, "Себя наказать нельзя 🙂", alert=True)
+        return
+    tname = punish_target_name(chat_id, target)
+    now = int(time.time())
+    if kind == "mute":
+        if conn:
+            muted[(chat_id, target)] = now + mins * 60
+            save_muted()
+            log_mod(chat_id, "🤐 Мут: %s на %s (%s)" % (tname, format_duration(mins), name))
+            send_message(chat_id, "🤐 Мут на %s: его сообщения в этом чате будут удаляться." %
+                         format_duration(mins),
+                         kb=[[btn("🔊 Снять мут", "unmute:%d" % target)]], business=conn)
+        else:
+            prob = bot_rights_problem(chat_id)
+            if prob:
+                answer_callback(cb_id, "🛡 Мут не сработает: %s" % prob, alert=True)
+                return
+            member = api_call("getChatMember", {"chat_id": chat_id, "user_id": target})
+            if member and member.get("status") in ("administrator", "creator"):
+                answer_callback(cb_id, "🛡 Нельзя замутить админа или владельца чата", alert=True)
+                return
+            until = now + mins * 60
+            res = api_call("restrictChatMember",
+                            {"chat_id": chat_id, "user_id": target,
+                             "permissions": {"can_send_messages": False}, "until_date": until})
+            if not res:
+                answer_callback(cb_id, "Не вышло: нужны права админа", alert=True)
+                return
+            muted[(chat_id, target)] = until
+            save_muted()
+            log_mod(chat_id, "🤐 Мут: %s на %s (%s)" % (tname, format_duration(mins), name))
+            send_message(chat_id, "🤐 %s в муте на %s. Каждое сообщение удаляется." %
+                         (html.escape(tname), format_duration(mins)),
+                         kb=[[btn("🔊 Снять мут", "unmute:%d" % target)]])
+    elif kind == "nuke":
+        threading.Thread(target=play_nuke,
+                         args=(chat_id, uid, name, target, tname, mins, conn),
+                         daemon=True).start()
+    elif kind == "blackhole":
+        threading.Thread(target=play_blackhole,
+                         args=(chat_id, uid, name, target, tname, mins, conn),
+                         daemon=True).start()
+    elif kind == "kick":
+        if conn:
+            answer_callback(cb_id, "👢 Кик работает только в группах", alert=True)
+            return
+        res = api_call("banChatMember", {"chat_id": chat_id, "user_id": target})
+        if res:
+            api_call("unbanChatMember", {"chat_id": chat_id, "user_id": target})
+            log_mod(chat_id, "👢 Кик: %s (%s)" % (tname, name))
+            send_message(chat_id, "👢 %s кикнут из чата." % html.escape(tname))
+        else:
+            answer_callback(cb_id, "Не вышло: нужны права админа", alert=True)
+            return
+    elif kind == "unmute":
+        muted.pop((chat_id, target), None)
+        shield_muted.discard((chat_id, target))
+        save_muted()
+        if not conn:
+            api_call("restrictChatMember", {"chat_id": chat_id, "user_id": target,
+                                             "permissions": FULL_PERMS})
+        log_mod(chat_id, "🔊 Размут: %s (%s)" % (tname, name))
+        send_message(chat_id, "🔊 Мут снят: %s" % html.escape(tname), business=conn)
+    answer_callback(cb_id, "✅ " + label)
+
+
 def shield_reflect(chat_id, attacker_id, attacker_name, kind="mute", mins=10,
                    business=None, counter_nuke=False):
     """Reflected attack: the attacker's own words, the shield flare-up, then
@@ -4979,6 +5321,8 @@ def shield_reflect(chat_id, attacker_id, attacker_name, kind="mute", mins=10,
         play_frames(chat_id, nuke_frames(), 0.65, business=business)
     apply_supermute(chat_id, attacker_id, attacker_name, mins=mins, business=business)
     shield_muted.add((chat_id, attacker_id))
+    log_mod(chat_id, "🛡 Отражение атаки (%s): %s — супермут на %s" %
+            (kind, attacker_name, format_duration(mins)))
 
 
 def play_nuke(chat_id, launcher_id, launcher_name, target_id, target_name,
@@ -4998,6 +5342,7 @@ def play_nuke(chat_id, launcher_id, launcher_name, target_id, target_name,
         return
     # self-nuke in a conversation: the owner mutes himself, his messages get deleted
     # (he can lift it anytime with /antimuteme)
+    log_mod(chat_id, "☢️ Ядерка: %s → %s на %s" % (launcher_name, target_name, format_duration(mins)))
     apply_supermute(chat_id, target_id, target_name, mins=mins, business=business)
 
 
@@ -5618,6 +5963,29 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
         else:
             activate_smerte(chat_id, DEV_ID)
         return True
+    if cmd in ("blackhole", "lockdown", "unlock", "mutelog"):
+        return handle_mod_extra(cmd, arg, text, msg, chat_id, uid, name, is_private)
+    if cmd in ("punish", "наказать"):  # bounce panel: reply to a message -> buttons
+        if is_private:
+            send_message(chat_id, "👊 /punish — в группе или переписке: ответь на сообщение нарушителя.")
+            return True
+        if not is_chat_admin(chat_id, uid):
+            send_message(chat_id, "🛡 Только админ чата может это делать.")
+            return True
+        tid, tname = reply_target(msg)
+        if not tid:
+            send_message(chat_id, "Ответь на сообщение пользователя: <code>/punish</code>")
+            return True
+        if DEV_ID is not None and tid == DEV_ID and uid != DEV_ID:
+            shield_reflect(chat_id, uid, name, kind="mute", mins=10)
+            return True
+        if tid == uid:
+            send_message(chat_id, "Себя наказать нельзя 🙂")
+            return True
+        punish_targets[(chat_id, tid)] = tname
+        send_message(chat_id, "👊 <b>Наказания для %s</b>\nВыбери действие на кнопке:" %
+                     html.escape(tname), kb=punish_keyboard(tid, group=True))
+        return True
     if cmd in ("tools", "manage"):
         send_message(chat_id, TOOLS_TEXT, kb([[btn("📜 Все команды", "allcmds")]]))
         return True
@@ -6025,7 +6393,7 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
             threading.Thread(target=play_typing, args=(chat_id, content[:120]), daemon=True).start()
         return True
     if cmd == "nuke":  # explosion, then THAT person gets a supermute
-        mins = clamp_count(arg, default=10, lo=1, hi=1440)
+        mins = parse_duration(arg, default=10, hi=MAX_MUTE_MIN)
         tid, tname = nuke_target(chat_id, uid, name, msg)
         threading.Thread(target=play_nuke, args=(chat_id, uid, name, tid, tname, mins),
                          daemon=True).start()
@@ -6061,11 +6429,11 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
             threading.Thread(target=play_frames, args=(chat_id, rainbow_frames(content), 0.5),
                              daemon=True).start()
         return True
-    if cmd in ("mute", "supermute", "unmute", "ban", "unban", "del", "pin", "unpin", "muted",
-               "warn", "unwarn", "warns"):
+    if cmd in ("mute", "supermute", "unmute", "ban", "unban", "kick", "del", "pin", "unpin",
+               "muted", "warn", "unwarn", "warns"):
         tid, tname = reply_target(msg)
         if (DEV_ID is not None and tid == DEV_ID and uid != DEV_ID
-                and cmd in ("warn", "mute", "supermute")):
+                and cmd in ("warn", "mute", "supermute", "kick")):
             # owner shield FIRST (even for non-admins): muting the bot owner
             # backfires — the attacker gets the supermute instead
             shield_reflect(chat_id, uid, name, kind=cmd, mins=10)
@@ -6117,15 +6485,19 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
             return True
         if cmd == "muted":
             now = time.time()
-            active = ["• <code>%s</code> — ещё %d мин" % (u, int((t - now) // 60) + 1)
+            active = ["• <code>%s</code> — ещё %s" % (u, format_duration(int(t - now) // 60 + 1))
                       for (c, u), t in muted.items() if c == chat_id and t > now]
+            if lockdown_state.get(chat_id, 0) > now:
+                active.append("🔒 Чат закрыт — ещё %s" %
+                               format_duration(int(lockdown_state[chat_id] - now) // 60 + 1))
             send_message(chat_id, ("🤐 Замучены:\n" + "\n".join(active)) if active else "Никого нет в муте.")
             return True
         if cmd in ("mute", "supermute"):
-            mins = int(arg) if arg.isdigit() else (1440 if cmd == "supermute" else 10)
-            mins = max(1, min(mins, 10080))
+            mins = parse_duration(arg, default=1440 if cmd == "supermute" else 10,
+                                   hi=MAX_MUTE_MIN)
             if not tid:
-                send_message(chat_id, "Ответь на сообщение пользователя: <code>/%s %d</code>" % (cmd, mins))
+                send_message(chat_id, "Ответь на сообщение пользователя: <code>/%s %d</code> "
+                                      "(можно и так: <code>/%s 2ч</code>)" % (cmd, mins, cmd))
                 return True
             prob = bot_rights_problem(chat_id)
             if prob:
@@ -6144,8 +6516,10 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
             if res:
                 muted[(chat_id, tid)] = until
                 save_muted()
-                send_message(chat_id, "🤐 %s в муте на %d мин. Каждое сообщение удаляется." %
-                             (html.escape(tname), mins),
+                log_mod(chat_id, "🤐 Мут: %s на %s (%s)" %
+                        (tname, format_duration(mins), name))
+                send_message(chat_id, "🤐 %s в муте на %s. Каждое сообщение удаляется." %
+                             (html.escape(tname), format_duration(mins)),
                              kb=[[btn("🔊 Снять мут", "unmute:%d" % tid)]])
             else:
                 send_message(chat_id, "Не вышло: сделай бота админом с правом «Ограничивать участников».")
@@ -6155,9 +6529,12 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
                 send_message(chat_id, "Ответь на сообщение пользователя: <code>/unmute</code>")
                 return True
             muted.pop((chat_id, tid), None)
+            shield_muted.discard((chat_id, tid))
             save_muted()
             res = api_call("restrictChatMember", {"chat_id": chat_id, "user_id": tid,
                                                   "permissions": FULL_PERMS})
+            if res:
+                log_mod(chat_id, "🔊 Размут: %s (%s)" % (tname, name))
             send_message(chat_id, ("🔊 %s размучен." % html.escape(tname)) if res
                          else "Не вышло: нужны права админа.")
             return True
@@ -6166,7 +6543,21 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
                 send_message(chat_id, "Ответь на сообщение пользователя: <code>/ban</code>")
                 return True
             res = api_call("banChatMember", {"chat_id": chat_id, "user_id": tid})
+            if res:
+                log_mod(chat_id, "🚫 Бан: %s (%s)" % (tname, name))
             send_message(chat_id, ("🚫 %s забанен." % html.escape(tname)) if res else "Не вышло: нужны права админа.")
+            return True
+        if cmd == "kick":
+            if not tid:
+                send_message(chat_id, "Ответь на сообщение пользователя: <code>/kick</code>")
+                return True
+            res = api_call("banChatMember", {"chat_id": chat_id, "user_id": tid})
+            if res:
+                api_call("unbanChatMember", {"chat_id": chat_id, "user_id": tid})
+                log_mod(chat_id, "👢 Кик: %s (%s)" % (tname, name))
+                send_message(chat_id, "👢 %s кикнут из чата." % html.escape(tname))
+            else:
+                send_message(chat_id, "Не вышло: нужны права админа.")
             return True
         if cmd == "unban":
             if not arg.isdigit():
@@ -6900,6 +7291,9 @@ def handle_callback(cq):
         send_message(chat_id, "✏️ Напиши текст для эффекта <b>%s</b> следующим сообщением (отмена: /cancel)." %
                      html.escape(eff))
         return
+    if data.startswith("pun:"):
+        handle_punish_callback(data, cb_id, chat_id, uid, name, cq)
+        return
     if data.startswith("quiz:"):
         choice = data.split(":", 1)[1]
         conn = cq.get("business_connection_id")
@@ -6985,6 +7379,11 @@ def handle_callback(cq):
         elif tcmd == "secretary":
             answer_callback(cb_id)
             send_message(chat_id, secretary_text())
+        elif tcmd == "punish":
+            answer_callback(cb_id)
+            send_message(chat_id, "👊 <b>Кнопки наказаний</b>\nОтветь на сообщение нарушителя командой "
+                                  "<code>/punish</code> — появятся кнопки: мут 10 мин / 1 час / 1 день, "
+                                  "чёрная дыра, ядерка, кик, размутить.")
         else:
             reply = fun_command(tcmd, "", "")
             answer_callback(cb_id)
@@ -7416,8 +7815,10 @@ BUSINESS_HELP = (
     "/wave /spoiler /magnet /pacmanfx /roulette /weather /glitch /typo /selfdestruct /walk /3dwalk /backrooms\n"
     "/fire /matrix /rocket /spinner\n\n"
     "<b>🛡 Модерация в чатах:</b>\n"
-    "/mute 10 — ответь на сообщение: его сообщения удаляются\n"
+    "/mute 10 — ответь на сообщение: его сообщения удаляются (можно /mute 2ч)\n"
+    "/punish — 👊 кнопки наказаний: мут 10 мин / 1 час / 1 день, чёрная дыра, ядерка, размутить\n"
     "/unmute /muted /antimuteme /matnice on|off\n"
+    "/blackhole 7д — 🕳 Чёрная дыра: супермут на неделю; /mutelog — журнал модерации\n"
     "/antimute on|off — возвращать только ваши удалённые сообщения в этой переписке\n"
     "/quiz — викторина; /morse /roman /binary /leet /mock /clap /flip /spread /md5 /time — текст-трансформеры\n"
     "/s_m_e_r_t (или /с.м.е.р.т) — ☠️ С.М.Е.Р.Т.: абсолютная защита владельца; /s_m_e_r_t off — выключить\n"
@@ -7649,7 +8050,7 @@ def handle_business_message(msg):
     addressed = "@" in parts[0]
     cmd = normalize_cmd(parts[0])
     # mute/nuke attempts on the owner always reach the shield, even unaddressed
-    is_attack = cmd in ("mute", "supermute", "nuke")
+    is_attack = cmd in ("mute", "supermute", "nuke", "blackhole")
     if owner is not None and uid != owner and not addressed and not counter_mute and not is_attack:
         return
     if uid and not user.get("is_bot"):
@@ -7678,6 +8079,25 @@ def handle_business_message(msg):
             deactivate_smerte(chat_id, business=conn)
         else:
             activate_smerte(chat_id, owner, business=conn)
+        return
+    if cmd in ("blackhole", "lockdown", "unlock", "mutelog"):
+        handle_mod_extra(cmd, arg, text, msg, chat_id, uid, name, False,
+                          business=conn, owner=owner)
+        return
+    if cmd in ("punish", "наказать"):  # bounce panel: reply to a contact -> buttons
+        if owner is not None and uid != owner:
+            return
+        tid, tname = reply_target(msg)
+        if not tid:
+            send_message(chat_id, "Ответь на сообщение собеседника: <code>/punish</code>",
+                         business=conn)
+            return
+        if owner is not None and tid == owner:
+            send_message(chat_id, "Себя наказать нельзя 🙂", business=conn)
+            return
+        punish_targets[(chat_id, tid)] = tname
+        send_message(chat_id, "👊 <b>Наказания для %s</b>\nВыбери действие на кнопке:" %
+                     html.escape(tname), kb=punish_keyboard(tid, group=False), business=conn)
         return
     if cmd in ("away", "greeting", "trigger", "rules", "setrules"):
         if cmd == "rules":
@@ -7796,10 +8216,13 @@ def handle_business_message(msg):
                 send_message(chat_id, "🛡 Мут может ставить только владелец аккаунта.", business=conn)
             return
         rt = msg.get("reply_to_message") or {}
-        target = (rt.get("from") or {}).get("id")
+        author = rt.get("from") or {}
+        target = author.get("id")
+        target_name = ("@" + author["username"]) if author.get("username") else \
+            (author.get("first_name") or "собеседник")
         if cmd == "muted":
             now = time.time()
-            active = ["• <code>%s</code> — ещё %d мин" % (u, int((t - now) // 60) + 1)
+            active = ["• <code>%s</code> — ещё %s" % (u, format_duration(int(t - now) // 60 + 1))
                       for (c, u), t in muted.items() if c == chat_id and t > now]
             send_message(chat_id, ("🤐 Замучены:\n" + "\n".join(active)) if active else "Никого нет в муте.",
                          business=conn)
@@ -7811,15 +8234,20 @@ def handle_business_message(msg):
             send_message(chat_id, "Себя мутить нельзя 🙂", business=conn)
             return
         if cmd in ("mute", "supermute"):
-            mins = clamp_count(arg, default=1440 if cmd == "supermute" else 10, lo=1, hi=10080)
+            mins = parse_duration(arg, default=1440 if cmd == "supermute" else 10,
+                                   hi=MAX_MUTE_MIN)
             muted[(chat_id, target)] = int(time.time()) + mins * 60
             save_muted()
-            send_message(chat_id, "🤐 Мут на %d мин: его сообщения в этом чате будут удаляться." % mins,
+            log_mod(chat_id, "🤐 Мут: %s на %s (%s)" %
+                    (target_name, format_duration(mins), "владелец"))
+            send_message(chat_id, "🤐 Мут на %s: его сообщения в этом чате будут удаляться." %
+                         format_duration(mins),
                          kb=[[btn("🔊 Снять мут", "unmute:%d" % target)]], business=conn)
         else:
             muted.pop((chat_id, target), None)
             shield_muted.discard((chat_id, target))
             save_muted()
+            log_mod(chat_id, "🔊 Размут: %s" % target_name)
             send_message(chat_id, "🔊 Мут снят.", business=conn)
         return
     if cmd in ("buttons", "btnmode"):
@@ -7963,7 +8391,7 @@ def handle_business_message(msg):
                  {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
         content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
         if cmd == "nuke":
-            mins = clamp_count(arg, default=10, lo=1, hi=1440)
+            mins = parse_duration(arg, default=10, hi=MAX_MUTE_MIN)
             tid, tname = nuke_target(chat_id, uid, name, msg)
             threading.Thread(target=play_nuke, args=(chat_id, uid, name, tid, tname, mins, conn),
                              daemon=True).start()

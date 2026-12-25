@@ -840,6 +840,266 @@ def test_new_features():
         bot.known_chats.pop(-6, None)
 
 
+def test_mute_pack():
+    # durations: minutes by default, units in Russian and English, capped
+    assert bot.parse_duration("10") == 10
+    assert bot.parse_duration("30м") == 30
+    assert bot.parse_duration("2ч") == 120
+    assert bot.parse_duration("1ч30м") == 90
+    assert bot.parse_duration("1д") == 1440
+    assert bot.parse_duration("1н") == 10080
+    assert bot.parse_duration("45с") == 1
+    assert bot.parse_duration("2h") == 120
+    assert bot.parse_duration("какая-то фигня", default=7) == 7
+    assert bot.parse_duration("999999") == 10080
+    assert bot.parse_duration("999999", hi=bot.MAX_MUTE_MIN) == bot.MAX_MUTE_MIN
+    assert bot.format_duration(45) == "45 мин"
+    assert bot.format_duration(120) == "2 ч"
+    assert bot.format_duration(90) == "1 ч 30 мин"
+    assert bot.format_duration(1440) == "1 д"
+    assert bot.format_duration(2880 + 90) == "2 д 1 ч"
+    for raw, want in [("/дыра", "blackhole"), ("/чёрная_дыра", "blackhole"),
+                      ("/чернаядыра", "blackhole"), ("/закрыть", "lockdown"),
+                      ("/локдаун", "lockdown"), ("/открыть", "unlock"),
+                      ("/журнал", "mutelog"), ("/blackhole", "blackhole"),
+                      ("/lockdown", "lockdown"), ("/unlock", "unlock"),
+                      ("/mutelog", "mutelog")]:
+        assert bot.normalize_cmd(raw) == want, raw
+    frames = bot.blackhole_frames()
+    assert len(frames) >= 6 and "🕳" in frames[0] and "ЧЁРНАЯ ДЫРА" in frames[-1]
+
+    orig = (bot.api_call, bot.send_message, bot.is_chat_admin, bot.play_frames,
+            bot.BOT_ID, bot.business_owner, bot.DEV_ID)
+    sent, api_calls = [], []
+    bot.BOT_ID = 999
+    bot.DEV_ID = 8847753379
+    bot.business_owner = lambda conn: 77
+    bot.api_call = lambda m, p=None, timeout=35: (
+        api_calls.append((m, p or {})) or
+        ({"status": "administrator", "can_restrict_members": True,
+          "can_delete_messages": True}
+         if m == "getChatMember" and (p or {}).get("user_id") == 999 else
+         ({"status": "member"} if m == "getChatMember" else True)))
+    bot.send_message = lambda chat_id, text, kb=None, business=None: sent.append(text) or True
+    bot.is_chat_admin = lambda chat_id, uid: True
+    bot.play_frames = lambda *a, **k: True
+    bot.muted.clear()
+    bot.shield_muted.clear()
+    bot.mod_log.clear()
+    bot.lockdown_state.clear()
+    try:
+        # group /mute 2ч: two hours, logged
+        before = time.time()
+        bot.handle_tool_command(
+            "mute", "2ч", "/mute 2ч",
+            {"reply_to_message": {"from": {"id": 55, "first_name": "Vic"}}},
+            -9, 5, "Admin", False)
+        assert (-9, 55) in bot.muted
+        assert 7000 < bot.muted[(-9, 55)] - before < 7300
+        assert any("2 ч" in t for t in sent)
+        assert any("Мут: Vic на 2 ч" in t for _, t in bot.mod_log[-9])
+        # group: a non-admin black-holing the owner gets reflected
+        bot.muted.clear()
+        bot.shield_muted.clear()
+        bot.mod_log.pop(-9, None)
+        real_admin = bot.is_chat_admin
+        bot.is_chat_admin = lambda chat_id, uid: False
+        bot.handle_tool_command(
+            "blackhole", "", "/дыра",
+            {"reply_to_message": {"from": {"id": 8847753379, "first_name": "Owner"}}},
+            -9, 66, "Stranger", False)
+        bot.is_chat_admin = real_admin
+        assert (-9, 66) in bot.muted and (-9, 8847753379) not in bot.muted
+        assert any("Отражение" in t for _, t in bot.mod_log[-9])
+        # /lockdown and /unlock
+        api_calls.clear()
+        sent.clear()
+        bot.handle_tool_command("lockdown", "5", "/lockdown 5", {}, -9, 5, "Admin", False)
+        assert -9 in bot.lockdown_state
+        assert any(m == "setChatPermissions" and
+                   p.get("permissions") == {"can_send_messages": False}
+                   for m, p in api_calls)
+        assert any("ЧАТ ЗАКРЫТ" in t for t in sent)
+        api_calls.clear()
+        sent.clear()
+        bot.handle_tool_command("unlock", "", "/unlock", {}, -9, 5, "Admin", False)
+        assert -9 not in bot.lockdown_state
+        assert any(m == "setChatPermissions" and p.get("permissions") == bot.FULL_PERMS
+                   for m, p in api_calls)
+        assert any("Чат открыт" in t for t in sent)
+        # business: owner /blackhole 2ч, then non-owner attack reflects, /mutelog works
+        bot.muted.clear()
+        bot.shield_muted.clear()
+        bot.mod_log.pop(20, None)
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 20}, "message_id": 1,
+             "from": {"id": 77, "first_name": "Me"}, "text": "/blackhole 2ч",
+             "reply_to_message": {"from": {"id": 99, "first_name": "Bob"}}})
+        for _ in range(80):
+            if (20, 99) in bot.muted and any("ЧЁРНАЯ ДЫРА" in t for t in sent):
+                break
+            time.sleep(0.05)
+        assert (20, 99) in bot.muted and (20, 99) in bot.shield_muted
+        assert any("ЧЁРНАЯ ДЫРА" in t for t in sent)
+        bot.muted.clear()
+        bot.shield_muted.clear()
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 20}, "message_id": 2,
+             "from": {"id": 99, "first_name": "Bob"}, "text": "/blackhole",
+             "reply_to_message": {"from": {"id": 77, "first_name": "Me"}}})
+        assert (20, 99) in bot.muted and (20, 77) not in bot.muted
+        # business /mute 2ч from the owner
+        bot.muted.clear()
+        sent.clear()
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 20}, "message_id": 3,
+             "from": {"id": 77, "first_name": "Me"}, "text": "/mute 2ч",
+             "reply_to_message": {"from": {"id": 99, "first_name": "Bob"}}})
+        assert (20, 99) in bot.muted and bot.muted[(20, 99)] - time.time() > 7000
+        sent.clear()
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 20}, "message_id": 4,
+             "from": {"id": 77, "first_name": "Me"}, "text": "/mutelog"})
+        assert any("Журнал модерации" in t and "Мут: Bob" in t for t in sent)
+    finally:
+        (bot.api_call, bot.send_message, bot.is_chat_admin, bot.play_frames,
+         bot.BOT_ID, bot.business_owner, bot.DEV_ID) = orig
+        for t in list(bot.lockdown_timers.values()):
+            t.cancel()
+        bot.lockdown_timers.clear()
+        bot.lockdown_state.clear()
+        bot.mod_log.clear()
+        bot.muted.clear()
+        bot.shield_muted.clear()
+
+
+def test_punish_and_kick():
+    # /punish panel + its buttons in a group and in a chat-automation conversation
+    orig = (bot.api_call, bot.send_message, bot.is_chat_admin, bot.play_frames,
+            bot.answer_callback, bot.business_owner, bot.BOT_ID, bot.DEV_ID)
+    sent, api_calls, answers = [], [], []
+    bot.BOT_ID = 999
+    bot.DEV_ID = 8847753379
+    bot.business_owner = lambda conn: 77
+    bot.api_call = lambda m, p=None, timeout=35: (
+        api_calls.append((m, p or {})) or
+        ({"status": "administrator", "can_restrict_members": True,
+          "can_delete_messages": True}
+         if m == "getChatMember" and (p or {}).get("user_id") == 999 else
+         ({"status": "member"} if m == "getChatMember" else True)))
+    bot.send_message = lambda chat_id, text, kb=None, business=None: sent.append((text, kb)) or True
+    bot.is_chat_admin = lambda chat_id, uid: True
+    bot.play_frames = lambda *a, **k: True
+    bot.answer_callback = lambda cb_id, text=None, alert=False: answers.append(text) or True
+    bot.muted.clear()
+    bot.shield_muted.clear()
+    bot.mod_log.clear()
+    bot.punish_targets.clear()
+    try:
+        # /punish as a reply in a group: buttons for all actions
+        assert bot.handle_tool_command(
+            "punish", "", "/punish",
+            {"reply_to_message": {"from": {"id": 55, "first_name": "Vic"}}},
+            -9, 5, "Admin", False)
+        panel = sent[-1][1]
+        data = [b["callback_data"] for row in panel["inline_keyboard"] for b in row]
+        assert "pun:m10:55" in data and "pun:m60:55" in data and "pun:m1440:55" in data
+        assert "pun:hole:55" in data and "pun:nuke:55" in data
+        assert "pun:kick:55" in data and "pun:un:55" in data
+        # mute 1 hour via button
+        bot.handle_callback({"id": "cb", "data": "pun:m60:55",
+                              "from": {"id": 5, "first_name": "Admin"},
+                              "message": {"message_id": 8, "chat": {"id": -9, "type": "supergroup"}}})
+        assert (-9, 55) in bot.muted and bot.muted[(-9, 55)] - time.time() > 3500
+        assert any(m == "restrictChatMember" and p.get("user_id") == 55 for m, p in api_calls)
+        # unmute via button
+        bot.handle_callback({"id": "cb", "data": "pun:un:55",
+                              "from": {"id": 5, "first_name": "Admin"},
+                              "message": {"message_id": 8, "chat": {"id": -9, "type": "supergroup"}}})
+        assert (-9, 55) not in bot.muted
+        # kick issues ban + unban
+        api_calls.clear()
+        bot.handle_callback({"id": "cb", "data": "pun:kick:55",
+                              "from": {"id": 5, "first_name": "Admin"},
+                              "message": {"message_id": 8, "chat": {"id": -9, "type": "supergroup"}}})
+        assert any(m == "banChatMember" for m, _ in api_calls)
+        assert any(m == "unbanChatMember" for m, _ in api_calls)
+        # non-admin cannot press punish buttons
+        answers.clear()
+        bot.is_chat_admin = lambda chat_id, uid: False
+        bot.handle_callback({"id": "cb", "data": "pun:m10:55",
+                              "from": {"id": 66, "first_name": "Stranger"},
+                              "message": {"message_id": 8, "chat": {"id": -9, "type": "supergroup"}}})
+        assert any("Только админ" in str(a) for a in answers)
+        bot.is_chat_admin = lambda chat_id, uid: True
+        # nuke button: target gets supermuted after the animation
+        bot.muted.clear()
+        bot.handle_callback({"id": "cb", "data": "pun:nuke:55",
+                              "from": {"id": 5, "first_name": "Admin"},
+                              "message": {"message_id": 8, "chat": {"id": -9, "type": "supergroup"}}})
+        for _ in range(80):
+            if (-9, 55) in bot.muted:
+                break
+            time.sleep(0.05)
+        assert (-9, 55) in bot.muted
+        bot.muted.clear()
+        # /kick command as a reply: ban + immediate unban, logged
+        bot.mod_log.pop(-9, None)
+        api_calls.clear()
+        bot.handle_tool_command("kick", "", "/kick",
+                                 {"reply_to_message": {"from": {"id": 56, "first_name": "Kick"}}},
+                                 -9, 5, "Admin", False)
+        assert sum(1 for m, _ in api_calls if m == "banChatMember") == 1
+        assert sum(1 for m, _ in api_calls if m == "unbanChatMember") == 1
+        assert any("Кик" in t for _, t in bot.mod_log[-9])
+        # business chat: owner /punish reply -> buttons without kick; buttons work
+        sent.clear()
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 20}, "message_id": 1,
+             "from": {"id": 77, "first_name": "Me"}, "text": "/punish",
+             "reply_to_message": {"from": {"id": 99, "first_name": "Bob"}}})
+        bpanel = sent[-1][1]
+        bdata = [b["callback_data"] for row in bpanel["inline_keyboard"] for b in row]
+        assert "pun:m10:99" in bdata and "pun:hole:99" in bdata and "pun:kick:99" not in bdata
+        bot.handle_callback({"id": "cb", "data": "pun:m10:99", "business_connection_id": "c",
+                              "from": {"id": 77, "first_name": "Me"},
+                              "message": {"message_id": 9, "chat": {"id": 20, "type": "private"}}})
+        assert (20, 99) in bot.muted
+        assert any("Мут: Bob на 10 мин" in t for _, t in bot.mod_log[20])
+        # a non-owner pressing the buttons is refused
+        answers.clear()
+        bot.muted.pop((20, 99), None)
+        bot.handle_callback({"id": "cb", "data": "pun:m10:99", "business_connection_id": "c",
+                              "from": {"id": 99, "first_name": "Bob"},
+                              "message": {"message_id": 9, "chat": {"id": 20, "type": "private"}}})
+        assert (20, 99) not in bot.muted and any("владелец" in str(a) for a in answers)
+        # trying to punish the owner in a group reflects onto the attacker
+        bot.muted.clear()
+        bot.shield_muted.clear()
+        bot.handle_tool_command(
+            "punish", "", "/punish",
+            {"reply_to_message": {"from": {"id": 8847753379, "first_name": "Owner"}}},
+            -9, 66, "Stranger", False)
+        assert (-9, 66) in bot.muted
+        # tools button points at the punish panel help
+        sent.clear()
+        bot.handle_callback({"id": "cb", "data": "tool:punish",
+                              "from": {"id": 5, "first_name": "Admin"},
+                              "message": {"message_id": 10, "chat": {"id": -9, "type": "supergroup"}}})
+        assert sent and "/punish" in sent[-1][0]
+    finally:
+        (bot.api_call, bot.send_message, bot.is_chat_admin, bot.play_frames,
+         bot.answer_callback, bot.business_owner, bot.BOT_ID, bot.DEV_ID) = orig
+        for t in list(bot.lockdown_timers.values()):
+            t.cancel()
+        bot.lockdown_timers.clear()
+        bot.lockdown_state.clear()
+        bot.mod_log.clear()
+        bot.muted.clear()
+        bot.shield_muted.clear()
+        bot.punish_targets.clear()
+
+
 def test_big_additions():
     # 2048 sliding/merging
     board = [[2, 2, 0, 0], [0, 0, 0, 0], [4, 0, 4, 0], [0, 0, 0, 0]]
@@ -1874,6 +2134,8 @@ if __name__ == "__main__":
     test_audio_shakal(); print("audio shakal OK")
     test_button_mode(); print("button mode OK")
     test_new_features(); print("new features OK")
+    test_mute_pack(); print("mute pack OK")
+    test_punish_and_kick(); print("punish + kick OK")
     test_big_additions(); print("big additions OK")
     test_tts(); print("text-to-speech OK")
     test_whatsapp(); print("whatsapp adapter OK")
