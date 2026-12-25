@@ -1147,6 +1147,28 @@ def test_nuke_animation():
     finally:
         bot.play_frames, bot.api_call, bot.send_message = orig
         bot.muted.pop((-5, 2), None)
+    # in a conversation (business chat) a self-nuke super-mutes the owner too,
+    # and his following messages get deleted; a contact cannot nuke the owner
+    orig2 = (bot.play_frames, bot.api_call, bot.send_message, bot.business_owner)
+    bot.play_frames = lambda *a, **k: True
+    bot.business_owner = lambda conn: 77
+    bot.send_message = lambda *a, **k: True
+    bot.api_call = lambda *a, **k: api_calls.append(a[0]) or True
+    try:
+        bot.muted.clear()
+        bot.play_nuke(10, 77, "Me", 77, "Me", mins=5, business="c")
+        assert (10, 77) in bot.muted
+        api_calls.clear()
+        bot.handle_business_message({"business_connection_id": "c", "chat": {"id": 10},
+                                     "message_id": 3, "from": {"id": 77, "first_name": "Me"},
+                                     "text": "привет"})
+        assert "deleteBusinessMessages" in api_calls  # owner's own message deleted while muted
+        bot.muted.clear()
+        bot.play_nuke(10, 99, "Bob", 77, "Me", mins=5, business="c")
+        assert (10, 77) not in bot.muted  # contact cannot supermute the owner
+    finally:
+        bot.play_frames, bot.api_call, bot.send_message, bot.business_owner = orig2
+        bot.muted.pop((10, 77), None)
 
 
 def test_secretary_instruction():

@@ -4757,9 +4757,11 @@ def play_nuke(chat_id, launcher_id, launcher_name, target_id, target_name,
     """Play the explosion, then automatically super-mute the target."""
     play_frames(chat_id, nuke_frames(), 0.8, business=business)
     owner = business_owner(business) if business else None
-    if business and target_id == owner:
+    if business and owner is not None and target_id == owner and launcher_id != owner:
         send_message(chat_id, "🛡 Владельца ядеркой не замутить.", business=business)
         return
+    # self-nuke in a conversation: the owner mutes himself, his messages get deleted
+    # (he can lift it anytime with /antimuteme)
     apply_supermute(chat_id, target_id, target_name, mins=mins, business=business)
 
 
@@ -6819,8 +6821,9 @@ def handle_business_message(msg):
         if time.time() >= until:
             muted.pop((chat_id, uid), None)
             save_muted()
-        elif owner is not None and uid != owner and not restore_mode.get(chat_id):
-            # restore mode on = the mute is countered, nothing is deleted
+        elif not restore_mode.get(chat_id):
+            # restore mode on = the mute is countered, nothing is deleted.
+            # (a self-nuke also lands the owner in `muted`, and his messages go too)
             api_call("deleteBusinessMessages",
                      {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
             return
