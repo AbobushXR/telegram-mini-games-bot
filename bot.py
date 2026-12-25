@@ -2145,6 +2145,7 @@ TOOLS_TEXT = (
     "<code>/voice_robot /voice_grandpa /voice_kid</code> — голоса персонажей\n"
     "<code>/myvoice deep</code> — обработать своё голосовое (deep/chipmunk/robot/echo)\n"
     "<code>/shakal</code> — «шакал» для видео: пришли видео и выбери уровень кнопкой\n"
+    "<code>/nuke</code> — ядерная анимация + автоматический супермут (по умолчанию 10 мин)\n"
     "<code>/hack текст</code> — «взлом»: символы превращаются в текст\n"
     "<code>/magic текст</code> — магия из сердца\n"
     "<code>/loading текст</code> — загрузка с прогресс-баром\n"
@@ -4732,6 +4733,42 @@ def play_frames(chat_id, frames, delay=0.8, business=None, final_delete=False):
             delete_message(chat_id, mid)
 
 
+def apply_supermute(chat_id, target_id, target_name, mins=10, business=None):
+    """Super-mute after a nuke: Telegram restriction in groups + auto-delete list."""
+    if chat_id < 0 and not business:
+        member = api_call("getChatMember", {"chat_id": chat_id, "user_id": target_id})
+        if member and member.get("status") in ("administrator", "creator"):
+            send_message(chat_id, "🛡 Админа ядеркой не замутить.", business=business)
+            return False
+    until = int(time.time()) + max(1, int(mins)) * 60
+    muted[(chat_id, target_id)] = until
+    save_muted()
+    if chat_id < 0 and not business:
+        api_call("restrictChatMember", {"chat_id": chat_id, "user_id": target_id,
+                                        "permissions": {"can_send_messages": False},
+                                        "until_date": until})
+    send_message(chat_id, "🤐 %s в СУПЕРМУТЕ на %d мин после ядерки. Каждое сообщение удаляется."
+                 % (html.escape(target_name), max(1, int(mins))), business=business)
+    return True
+
+
+def play_nuke(chat_id, launcher_id, launcher_name, target_id, target_name,
+              mins=10, business=None):
+    """Play the explosion, then automatically super-mute the target."""
+    play_frames(chat_id, nuke_frames(), 0.8, business=business)
+    owner = business_owner(business) if business else None
+    if business and target_id == owner:
+        send_message(chat_id, "🛡 Владельца ядеркой не замутить.", business=business)
+        return
+    apply_supermute(chat_id, target_id, target_name, mins=mins, business=business)
+
+
+def nuke_target(chat_id, uid, name, msg):
+    """Who gets super-muted: the replied-to author, or the launcher themselves."""
+    tid, tname = reply_target(msg)
+    return (tid, tname) if tid else (uid, name)
+
+
 def take_pending_effect(chat_id, uid):
     item = pending_effects.pop((chat_id, uid), None)
     if not item:
@@ -5360,6 +5397,12 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
             send_message(chat_id, "Напиши так: <code>/type Привет мир</code>")
         else:
             threading.Thread(target=play_typing, args=(chat_id, content[:120]), daemon=True).start()
+        return True
+    if cmd == "nuke":  # explosion, then THAT person gets a supermute
+        mins = clamp_count(arg, default=10, lo=1, hi=1440)
+        tid, tname = nuke_target(chat_id, uid, name, msg)
+        threading.Thread(target=play_nuke, args=(chat_id, uid, name, tid, tname, mins),
+                         daemon=True).start()
         return True
     if cmd in ANIMATIONS:
         threading.Thread(target=play_frames, args=(chat_id, ANIMATIONS[cmd]()), daemon=True).start()
@@ -6165,10 +6208,16 @@ def handle_callback(cq):
         send_message(chat_id, "🎲 <b>Развлечения</b>", fun_keyboard())
         return
     if data.startswith("fx:"):  # no-text animations run immediately
-        anim = ANIMATIONS.get(data.split(":", 1)[1])
+        anim_name = data.split(":", 1)[1]
+        anim = ANIMATIONS.get(anim_name)
         if anim:
             answer_callback(cb_id)
-            threading.Thread(target=play_frames, args=(chat_id, anim()), daemon=True).start()
+            if anim_name == "nuke":  # button nuke: launcher gets the supermute
+                threading.Thread(target=play_nuke,
+                                 args=(chat_id, uid, name, uid, name, 10,
+                                       cq.get("business_connection_id")), daemon=True).start()
+            else:
+                threading.Thread(target=play_frames, args=(chat_id, anim()), daemon=True).start()
         else:
             answer_callback(cb_id, "Нет такой анимации")
         return
@@ -7077,6 +7126,12 @@ def handle_business_message(msg):
         api_call("deleteBusinessMessages",
                  {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
         content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        if cmd == "nuke":
+            mins = clamp_count(arg, default=10, lo=1, hi=1440)
+            tid, tname = nuke_target(chat_id, uid, name, msg)
+            threading.Thread(target=play_nuke, args=(chat_id, uid, name, tid, tname, mins, conn),
+                             daemon=True).start()
+            return
         if cmd in ANIMATIONS:
             threading.Thread(target=play_frames,
                              args=(chat_id, ANIMATIONS[cmd](), 0.8, conn), daemon=True).start()

@@ -1126,6 +1126,27 @@ def test_nuke_animation():
     assert frames[0].startswith("☢️") and "БУМ" in frames[-1]
     assert any("☁️" in f for f in frames)
     assert bot.ANIMATIONS["nuke"] is bot.nuke_frames
+    # after the explosion the target (or the launcher) gets an automatic supermute
+    bot.muted.clear()
+    played, api_calls = [], []
+    orig = (bot.play_frames, bot.api_call, bot.send_message)
+    bot.play_frames = lambda *a, **k: played.append((a, k)) or True
+    bot.api_call = lambda m, p=None, timeout=35: api_calls.append((m, p)) or {"status": "member"}
+    bot.send_message = lambda *a, **k: True
+    try:
+        bot.play_nuke(-5, 1, "Ann", 2, "Bob", mins=10)
+        assert played and (-5, 2) in bot.muted and bot.muted[(-5, 2)] > time.time()
+        assert any(m == "restrictChatMember" for m, _ in api_calls)
+        # self-nuke without a reply targets the launcher
+        assert bot.nuke_target(-5, 7, "Ann", {}) == (7, "Ann")
+        # admins cannot be nuked into a mute
+        bot.api_call = lambda m, p=None, timeout=35: {"status": "administrator"}
+        bot.muted.clear()
+        assert bot.apply_supermute(-5, 3, "Boss", mins=10) is False
+        assert (-5, 3) not in bot.muted
+    finally:
+        bot.play_frames, bot.api_call, bot.send_message = orig
+        bot.muted.pop((-5, 2), None)
 
 
 def test_secretary_instruction():
