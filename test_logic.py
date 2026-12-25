@@ -1188,6 +1188,51 @@ def test_nuke_animation():
         bot.muted.pop((10, 77), None)
 
 
+def test_owner_shield():
+    bot.muted.clear()
+    bot.shield_disabled.clear()
+    orig = (bot.api_call, bot.send_message, bot.is_chat_admin, bot.play_frames)
+    sent = []
+    bot.api_call = lambda *a, **k: {"status": "member"}
+    bot.send_message = lambda chat_id, text, kb=None, business=None: sent.append(text) or True
+    bot.is_chat_admin = lambda chat_id, uid: True
+    bot.play_frames = lambda *a, **k: True
+    old_dev, old_owner = bot.DEV_ID, bot.business_owner
+    try:
+        # group: an admin tries to mute the bot owner -> attacker gets supermuted instead
+        bot.DEV_ID = 8847753379
+        bot.handle_tool_command(
+            "mute", "10", "/mute 10",
+            {"reply_to_message": {"from": {"id": 8847753379, "first_name": "Owner"}}},
+            -5, 5, "Admin", False)
+        assert (-5, 5) in bot.muted and (-5, 8847753379) not in bot.muted
+        # business chat: a contact tries /mute@bot on the owner -> reflects onto the contact
+        bot.business_owner = lambda conn: 77
+        bot.muted.clear()
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 1,
+             "from": {"id": 99, "first_name": "Bob"}, "text": "/mute@MySuperGame2026_bot",
+             "reply_to_message": {"from": {"id": 77, "first_name": "Owner"}}})
+        assert (10, 99) in bot.muted
+        # nuke onto the owner reflects too
+        bot.muted.clear()
+        bot.play_nuke(10, 99, "Bob", 77, "Owner", mins=10, business="c")
+        assert (10, 99) in bot.muted and (10, 77) not in bot.muted
+        # shield off: business mute attempt is just refused, no counter-supermute
+        bot.shield_disabled.add(10)
+        bot.muted.clear()
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 2,
+             "from": {"id": 99, "first_name": "Bob"}, "text": "/mute@MySuperGame2026_bot",
+             "reply_to_message": {"from": {"id": 77, "first_name": "Owner"}}})
+        assert (10, 99) not in bot.muted
+        bot.shield_disabled.discard(10)
+    finally:
+        bot.api_call, bot.send_message, bot.is_chat_admin, bot.play_frames = orig
+        bot.DEV_ID, bot.business_owner = old_dev, old_owner
+        bot.muted.clear()
+
+
 def test_secretary_instruction():
     bot.BOT_USERNAME = "MySuperGame2026_bot"
     t = bot.secretary_text()
@@ -1361,6 +1406,7 @@ if __name__ == "__main__":
     test_clear_chat(); print("clear chat OK")
     test_connect_group(); print("connect to group OK")
     test_secretary_instruction(); print("secretary instruction OK")
+    test_owner_shield(); print("owner shield OK")
     test_nuke_animation(); print("nuke OK")
     test_geo360_page(); print("geo360 page OK")
     test_geo_chat_and_unmute_button(); print("geo chat + unmute button OK")

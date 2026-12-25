@@ -75,6 +75,7 @@ mat_filter = {}           # chat_id -> True when bad words are deleted
 matnice = {}              # chat_id -> True when bad words are answered nicely
 mat_warned = {}           # (chat_id, user_id) -> ts of last warning
 antimute = {}             # chat_id -> set(user_ids) that get auto-unmuted
+shield_disabled = set()   # business chat_ids where the owner shield is turned off
 warns = {}                # (chat_id, user_id) -> count (3 = auto-mute)
 link_filter = set()       # chat_ids deleting links from non-admins
 captcha_on = set()        # chat_ids with new-member captcha
@@ -4770,13 +4771,24 @@ def apply_supermute(chat_id, target_id, target_name, mins=10, business=None):
     return True
 
 
+def shield_enabled(chat_id):
+    return chat_id not in shield_disabled
+
+
 def play_nuke(chat_id, launcher_id, launcher_name, target_id, target_name,
               mins=10, business=None):
-    """Play the explosion, then automatically super-mute the target."""
+    """Play the explosion, then automatically super-mute the target.
+
+    Shield: nuking the owner (business owner / bot developer) backfires —
+    the launcher gets the supermute instead."""
     play_frames(chat_id, nuke_frames(), 0.65, business=business)
-    owner = business_owner(business) if business else None
-    if business and owner is not None and target_id == owner and launcher_id != owner:
-        send_message(chat_id, "🛡 Владельца ядеркой не замутить.", business=business)
+    protected = business_owner(business) if business else DEV_ID
+    if protected is not None and target_id == protected and launcher_id != protected:
+        if business and not shield_enabled(chat_id):
+            send_message(chat_id, "🛡 Владельца ядеркой не замутить.", business=business)
+            return
+        send_message(chat_id, "🛡 Щит владельца: попытка ядерки отражена!", business=business)
+        apply_supermute(chat_id, launcher_id, launcher_name, mins=mins, business=business)
         return
     # self-nuke in a conversation: the owner mutes himself, his messages get deleted
     # (he can lift it anytime with /antimuteme)
@@ -5469,6 +5481,12 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
             send_message(chat_id, "🛡 Только админ чата может это делать.")
             return True
         tid, tname = reply_target(msg)
+        if (DEV_ID is not None and tid == DEV_ID and uid != DEV_ID
+                and cmd in ("warn", "mute", "supermute")):
+            # owner shield: muting the bot owner backfires onto the attacker
+            send_message(chat_id, "🛡 Щит владельца: попытка мута отражена!")
+            apply_supermute(chat_id, uid, name, mins=10)
+            return True
         if cmd in ("warn", "unwarn", "warns"):
             if cmd == "warns" and not tid:
                 mine = [(u, n) for (c, u), n in warns.items() if c == chat_id and n > 0]
@@ -6986,9 +7004,25 @@ def handle_business_message(msg):
                          args=(chat_id, n, content[:300], stop, 0.08, conn), daemon=True).start()
         send_message(chat_id, "💣 Спамлю %d раз. Стоп: /spamstop" % n, business=conn)
         return
-    if cmd in ("mute", "unmute", "muted"):
+    if cmd == "shield":
         if owner is not None and uid != owner:
-            send_message(chat_id, "🛡 Мут может ставить только владелец аккаунта.", business=conn)
+            return
+        if arg.lower() in ("off", "выкл", "0"):
+            shield_disabled.add(chat_id)
+            send_message(chat_id, "🛡 Щит владельца выключен в этой переписке.", business=conn)
+        else:
+            shield_disabled.discard(chat_id)
+            send_message(chat_id, "🛡 Щит владельца включён: кто попытается тебя замутить — "
+                                  "получит супермут сам.", business=conn)
+        return
+    if cmd in ("mute", "supermute", "unmute", "muted"):
+        if owner is not None and uid != owner:
+            if cmd in ("mute", "supermute") and shield_enabled(chat_id):
+                # attack reflected: the would-be muter gets supermuted instead
+                send_message(chat_id, "🛡 Щит владельца: попытка мута отражена!", business=conn)
+                apply_supermute(chat_id, uid, name, mins=10, business=conn)
+            else:
+                send_message(chat_id, "🛡 Мут может ставить только владелец аккаунта.", business=conn)
             return
         rt = msg.get("reply_to_message") or {}
         target = (rt.get("from") or {}).get("id")
@@ -7005,8 +7039,8 @@ def handle_business_message(msg):
         if target == owner:
             send_message(chat_id, "Себя мутить нельзя 🙂", business=conn)
             return
-        if cmd == "mute":
-            mins = clamp_count(arg, default=10, lo=1, hi=10080)
+        if cmd in ("mute", "supermute"):
+            mins = clamp_count(arg, default=1440 if cmd == "supermute" else 10, lo=1, hi=10080)
             muted[(chat_id, target)] = int(time.time()) + mins * 60
             save_muted()
             send_message(chat_id, "🤐 Мут на %d мин: его сообщения в этом чате будут удаляться." % mins,
