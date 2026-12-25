@@ -855,6 +855,51 @@ def test_photo_media():
     assert edits and "Не вижу фото" in edits[0]
 
 
+def test_shakalimg_buttons():
+    # separate menu buttons per shakal kind + level buttons for the photo flow
+    menu = str(bot.effects_keyboard())
+    assert "shakalmenu" in menu and "shakalimgmenu" in menu and "audiomenu" in menu
+    assert "shakalimg_lvl:10" in str(bot.shakalimg_keyboard())
+    bot.pending_shakalimg.clear()
+    bot.recent_photo.pop(5, None)
+    calls = []
+    sent = []
+    orig_s, orig_p = bot.send_message, bot.process_media_transform
+    bot.send_message = lambda chat_id, text, kb=None, business=None: sent.append((text, kb)) or True
+    bot.process_media_transform = lambda *a, **k: calls.append(a) or True
+    try:
+        # /shakalimg replying to a photo, no number -> level buttons, no processing yet
+        photo_msg = {"reply_to_message": {"photo": [{"file_id": "p1"}]}}
+        bot.start_shakalimg_command(5, photo_msg, "")
+        assert any("Выбери уровень" in t and kb is not None and "shakalimg_lvl:7" in str(kb)
+                   for t, kb in sent)
+        assert not calls
+        # /shakalimg first, then the photo arrives -> buttons appear
+        bot.pending_shakalimg.clear()
+        sent.clear()
+        bot.start_shakalimg_command(5, {}, "")
+        assert any("Пришли фото" in t for t, kb in sent)
+        assert bot.take_shakal_photo(5, {"photo": [{"file_id": "p2"}]})
+        assert any("Выбери уровень" in t for t, kb in sent)
+        assert bot.pending_shakalimg[5]["media"]["file_id"] == "p2"
+        # a number right away skips the buttons and launches level 10
+        bot.pending_shakalimg.clear()
+        calls.clear()
+        bot.start_shakalimg_command(5, photo_msg, "10")
+        for _ in range(40):
+            if calls:
+                break
+            time.sleep(0.05)
+        assert calls and calls[0][2] == "shakalimg" and calls[0][3] == "10"
+        assert bot.pending_shakalimg[5]["started"] is True
+        # no re-trigger while started
+        assert not bot.take_shakal_photo(5, {"photo": [{"file_id": "p3"}]})
+    finally:
+        bot.send_message, bot.process_media_transform = orig_s, orig_p
+        bot.pending_shakalimg.pop(5, None)
+        bot.recent_photo.pop(5, None)
+
+
 def test_slideshow():
     args = bot.slideshow_args("ffmpeg", ["a.jpg", "b.jpg"], "voice.mp3", "out.mp4", 2.5)
     joined = " ".join(args)
@@ -1697,6 +1742,7 @@ if __name__ == "__main__":
     test_ai_video_and_animate(); print("ai video + animate OK")
     test_slideshow(); print("slideshow OK")
     test_photo_media(); print("photo media OK")
+    test_shakalimg_buttons(); print("shakalimg buttons OK")
     test_audio_shakal(); print("audio shakal OK")
     test_button_mode(); print("button mode OK")
     test_big_additions(); print("big additions OK")

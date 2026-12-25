@@ -110,6 +110,7 @@ business_conns = {}       # user_id -> business connection id (chat automation)
 business_cache = {}       # (chat_id, message_id) -> (sender name, text, ts, sender id): for restore
 recent_media = {}         # chat_id -> (media dict, ts): last video seen, for /shakal without reply
 pending_shakal = {}       # chat_id -> {"media", "level", "ts", "started"}: interactive /shakal flow
+pending_shakalimg = {}    # chat_id -> {"media", "level", "ts", "started"}: interactive /shakalimg flow
 SHK_PATH = os.environ.get("SHK_PATH", os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "shakal_state.json"))
 
@@ -296,6 +297,7 @@ def erase_user_data(uid):
     pending_audio.pop(uid, None)      # keyed by chat_id (== uid in private chats)
     pending_prompts.pop(uid, None)    # keyed by chat_id
     pending_shakal.pop(uid, None)     # keyed by chat_id
+    pending_shakalimg.pop(uid, None)  # keyed by chat_id
     for s in antimute.values():
         s.discard(uid)
     for key in [k for k in seen_business if k[1] == uid]:
@@ -2070,7 +2072,8 @@ def effects_keyboard():
         [btn("🧱 Блочный текст", "fxp:blocktext"), btn("✨ Зачарованный", "fxp:enchant"),
          btn("🧊 3D-текст", "fxp:3dtext")],
         [btn("⛏️ Шрифт Майнкрафт", "fxp:mcfont")],
-        [btn("🦧 Шакал видео", "shakalmenu"), btn("🔉 Шакал аудио", "audiomenu")],
+        [btn("🦧 Шакал видео", "shakalmenu"), btn("🖼 Шакал фото", "shakalimgmenu")],
+        [btn("🔉 Шакал аудио", "audiomenu")],
         [btn("☢️ Ядерка", "fx:nuke")],
         [btn("🎬 Видео из фото с озвучкой", "slideshowmenu")],
         [btn("🤖 Сгенерировать видео", "aivideomenu"), btn("🖼 Оживить фото", "animatemenu")],
@@ -2681,6 +2684,78 @@ def take_shakal_video(chat_id, msg, business=None):
         launch_shakal(chat_id, media, item["level"], business)
     else:
         send_message(chat_id, "🦧 Видео получил. Выбери уровень шакала:", shakal_keyboard(),
+                     business=business)
+    return True
+
+
+def shakalimg_keyboard():
+    return kb([
+        [btn("1 😀", "shakalimg_lvl:1"), btn("2 🙂", "shakalimg_lvl:2"), btn("3 🦧", "shakalimg_lvl:3")],
+        [btn("4 😵", "shakalimg_lvl:4"), btn("5 ☠️", "shakalimg_lvl:5"),
+         btn("6 🏚 Бункер", "shakalimg_lvl:6")],
+        [btn("7 😱", "shakalimg_lvl:7"), btn("8 💀", "shakalimg_lvl:8"),
+         btn("9 🦠", "shakalimg_lvl:9")],
+        [btn("10 ☢️ Апокалипсис", "shakalimg_lvl:10")],
+    ])
+
+
+def message_photo(msg):
+    """The photo attached to this very message (or a photo sent as a file)."""
+    sizes = msg.get("photo") or []
+    if sizes:
+        return sizes[-1]
+    doc = msg.get("document") or {}
+    return doc if _is_image_doc(doc) else None
+
+
+def pending_shakalimg_fresh(chat_id):
+    item = pending_shakalimg.get(chat_id)
+    if item and time.time() - item["ts"] < 600:
+        return item
+    pending_shakalimg.pop(chat_id, None)
+    return None
+
+
+def launch_shakalimg(chat_id, msg, media, level, business=None):
+    pending_shakalimg[chat_id] = {"media": media, "level": level,
+                                  "ts": time.time(), "started": True}
+    if media:
+        recent_photo[chat_id] = (media, time.time())
+    threading.Thread(target=process_media_transform,
+                     args=(chat_id, msg, "shakalimg", str(level), business),
+                     daemon=True).start()
+
+
+def start_shakalimg_command(chat_id, msg, arg, business=None):
+    """Interactive flow: /shakalimg -> photo -> pick a level with buttons
+    (a level given right away, e.g. /shakalimg 10 on a reply, skips the buttons)."""
+    level = clamp_count(arg, default=3, lo=1, hi=10) if (arg or "").isdigit() else None
+    media = find_media(msg, chat_id, want_photo=True)
+    if media and level is not None:
+        launch_shakalimg(chat_id, msg, media, level, business)
+        return
+    pending_shakalimg[chat_id] = {"media": media, "level": level,
+                                  "ts": time.time(), "started": False}
+    if media:
+        send_message(chat_id, "🦧 Фото нашёл. Выбери уровень шакала:", shakalimg_keyboard(),
+                     business=business)
+    else:
+        hint = " (уровень %d выбран)" % level if level else ""
+        send_message(chat_id, "🦧 Пришли фото следующим сообщением%s." % hint, business=business)
+
+
+def take_shakal_photo(chat_id, msg, business=None):
+    """A photo arrived while /shakalimg is waiting for one."""
+    item = pending_shakalimg_fresh(chat_id)
+    media = message_photo(msg)
+    if not item or not media or item.get("started"):
+        return False
+    item["media"] = media
+    item["ts"] = time.time()
+    if item.get("level") is not None:
+        launch_shakalimg(chat_id, msg, media, item["level"], business)
+    else:
+        send_message(chat_id, "🦧 Фото получил. Выбери уровень шакала:", shakalimg_keyboard(),
                      business=business)
     return True
 
@@ -5575,8 +5650,11 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
         finish_slideshow(chat_id)
         return True
     if cmd in MEDIA_CMDS:
-        threading.Thread(target=process_media_transform, args=(chat_id, msg, cmd, arg),
-                         daemon=True).start()
+        if cmd == "shakalimg":  # photo: level picker buttons unless a number is given
+            start_shakalimg_command(chat_id, msg, arg)
+        else:
+            threading.Thread(target=process_media_transform, args=(chat_id, msg, cmd, arg),
+                             daemon=True).start()
         return True
     if cmd == "anim":
         content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
@@ -6028,6 +6106,8 @@ def handle_message(msg):
             return
         if take_shakal_video(chat_id, msg):  # video sent after /shakal
             return
+        if take_shakal_photo(chat_id, msg):  # photo sent after /shakalimg
+            return
         if is_dev(uid) and dev_target:  # developer writes into the chat
             res = send_message(dev_target, dev_prefix() + html.escape(text))
             if res and res.get("message_id") and dev_target < 0:
@@ -6218,6 +6298,25 @@ def handle_callback(cq):
         answer_callback(cb_id, "🦧 Шакал x%d" % level)
         launch_shakal(chat_id, media, level, cq.get("business_connection_id"))
         return
+    if data.startswith("shakalimg_lvl:"):
+        level = clamp_count(data.split(":", 1)[1], default=3, lo=1, hi=10)
+        item = pending_shakalimg_fresh(chat_id)
+        if item and item.get("started"):
+            answer_callback(cb_id, "🦧 Уже обрабатываю это фото…")
+            return
+        media = (item or {}).get("media")
+        if not media:  # state lost (restart): fall back to the last photo in this chat
+            recent = recent_photo.get(chat_id)
+            if recent and time.time() - recent[1] < 900:
+                media = recent[0]
+        if not media:
+            pending_shakalimg[chat_id] = {"media": None, "level": level,
+                                          "ts": time.time(), "started": False}
+            answer_callback(cb_id, "Фото не нашёл. Пришли его ещё раз следующим сообщением.", alert=True)
+            return
+        answer_callback(cb_id, "🦧 Шакал фото x%d" % level)
+        launch_shakalimg(chat_id, {}, media, level, cq.get("business_connection_id"))
+        return
     if data.startswith("captcha:"):
         try:
             target = int(data.split(":", 1)[1])
@@ -6351,6 +6450,11 @@ def handle_callback(cq):
     if data == "shakalmenu":
         answer_callback(cb_id)
         start_shakal_command(chat_id, msg.get("message") or {}, "")
+        return
+    if data == "shakalimgmenu":
+        answer_callback(cb_id)
+        start_shakalimg_command(chat_id, msg.get("message") or {}, "",
+                                business=cq.get("business_connection_id"))
         return
     if data == "audiomenu":
         answer_callback(cb_id)
@@ -7099,6 +7203,8 @@ def handle_business_message(msg):
             return
         if take_shakal_video(chat_id, msg, conn):  # video sent after /shakal
             return
+        if take_shakal_photo(chat_id, msg, conn):  # photo sent after /shakalimg
+            return
         treply = trigger_reply(chat_id, text)
         if treply:
             send_message(chat_id, html.escape(treply), business=conn)
@@ -7404,6 +7510,12 @@ def handle_business_message(msg):
         finish_slideshow(chat_id, business=conn)
         return
     if cmd in MEDIA_CMDS:  # gif / speed / sticker / meme and friends in automation chats
+        if cmd == "shakalimg":  # photo: level picker buttons unless a number is given
+            if not (msg.get("photo") or []):
+                api_call("deleteBusinessMessages",
+                         {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
+            start_shakalimg_command(chat_id, msg, arg, business=conn)
+            return
         if not message_media(msg) and not (msg.get("photo") or []):
             api_call("deleteBusinessMessages",
                      {"business_connection_id": conn, "message_ids": [msg.get("message_id")]})
