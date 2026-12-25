@@ -13,6 +13,7 @@ Run:  BOT_TOKEN=xxxx python3 bot.py   (see README.md for hosting)
 import ast
 import asyncio
 import base64
+import datetime
 import hashlib
 import html
 import http.client
@@ -89,6 +90,8 @@ trigger_last = {}         # chat_id -> ts
 away_map = {}             # chat_id -> auto-reply text (business chats)
 away_last = {}            # chat_id -> ts
 greeting_map = {}         # chat_id -> greeting text (business chats)
+welcome_map = {}          # chat_id -> welcome text for new group members ({name}, {chat})
+quiz_state = {}           # chat_id -> current quiz question/answer state
 seen_business = set()     # (chat_id, user_id) already greeted/seen
 
 
@@ -2026,7 +2029,14 @@ ALL_COMMANDS_TEXT = (
     "<b>🎲 Развлечения:</b>\n"
     "/coin /dice /roll 100 /8ball вопрос\n"
     "/choose a | b | c /rps камень /reverse текст /color текст\n"
-    "/joke /fact /quote /slot /rate текст /love Аня Боря /split A B C D\n\n"
+    "/joke /fact /quote /slot /rate текст /love Аня Боря /split A B C D\n"
+    "/quiz — викторина с кнопками (+10 XP за верный ответ)\n\n"
+    "<b>🔤 Текст-трансформеры:</b>\n"
+    "/morse текст /unmorse код — азбука Морзе\n"
+    "/roman 2026 /unroman XXI — римские числа\n"
+    "/binary текст /unbinary 0100... — двоичный код\n"
+    "/leet текст /mock текст /clap текст /flip текст /spread текст\n"
+    "/md5 текст /time Москва\n\n"
     "<b>🧰 Полезное:</b>\n"
     "/calc 2+2*10 /password 16 /uuid /sha256 текст\n"
     "/base64 текст /unbase64 ...\n"
@@ -2088,6 +2098,7 @@ def fun_keyboard():
         [btn("💬 Цитата", "fun:quote"), btn("🏓 Пинг", "fun:ping")],
         [btn("🤫 Правда", "fun:truth"), btn("😈 Действие", "fun:dare"), btn("🧩 Загадка", "fun:riddle")],
         [btn("🏆 Топ игроков", "fun:top"), btn("🎁 Ежедневно", "fun:daily")],
+        [btn("🧠 Викторина", "fun:quiz")],
         [btn("🧭 Квест от нейросети", "fun:quest")],
         [btn("🤖 Нейросеть", "fxp:ai"), btn("🎨 Картинка (ИИ)", "fxp:aiimage")],
         [btn("◀️ В меню", "menu")],
@@ -2179,7 +2190,8 @@ TOOLS_TEXT = (
     "<code>/matnice on|off</code> — добрая замена мата\n"
     "<code>/antimute</code> / <code>/antimute off</code> / <code>/antimute list</code> — защита от мута\n"
     "<code>/s_m_e_r_t</code> — ☠️ С.М.Е.Р.Т.: щит + автоантимут + возврат удалённых сообщений владельца (также /с.м.е.р.т)\n"
-    "<code>/slow 10</code> / <code>/slow off</code> — медленный режим группы\n\n"
+    "<code>/slow 10</code> / <code>/slow off</code> — медленный режим группы\n"
+    "<code>/welcome Привет, {name}! Добро пожаловать в {chat}</code> / <code>/welcome off</code> — приветствие новичков в группе\n\n"
     "<b>✨ Эффекты:</b>\n"
     "<code>/anim текст</code> — анимированный текст\n"
     "<code>/voice текст</code> — озвучить текст (10 голосов: /voices)\n"
@@ -2205,7 +2217,11 @@ TOOLS_TEXT = (
     "<code>/coin</code> <code>/dice</code> <code>/roll 100</code> <code>/8ball вопрос</code>\n"
     "<code>/choose a | b | c</code> <code>/rps камень</code> <code>/reverse текст</code> <code>/color текст</code>\n"
     "<code>/joke</code> <code>/fact</code> <code>/quote</code> <code>/slot</code>\n"
-    "<code>/rate текст</code> <code>/love Аня Боря</code> <code>/split A B C D</code>\n\n"
+    "<code>/rate текст</code> <code>/love Аня Боря</code> <code>/split A B C D</code>\n"
+    "<code>/quiz</code> — викторина с кнопками (+10 XP за верный ответ)\n"
+    "<code>/morse текст</code> <code>/unmorse код</code> <code>/roman 2026</code> <code>/unroman XXI</code>\n"
+    "<code>/binary текст</code> <code>/unbinary 0100...</code> <code>/leet текст</code> <code>/mock текст</code>\n"
+    "<code>/clap текст</code> <code>/flip текст</code> <code>/spread текст</code> <code>/md5 текст</code> <code>/time Москва</code>\n\n"
     "<b>🧰 Полезное:</b>\n"
     "<code>/calc 2+2*10</code> <code>/password 16</code> <code>/uuid</code>\n"
     "<code>/sha256 текст</code> <code>/base64 текст</code> <code>/unbase64 ...</code>\n"
@@ -5138,9 +5154,285 @@ def safe_calc(expr):
     return ev(ast.parse(expr, mode="eval"))
 
 
+# ---------------------------------------------------------------- text transforms
+
+MORSE = {
+    # Cyrillic
+    "а": ".-", "б": "-...", "в": ".--", "г": "--.", "д": "-..", "е": ".", "ж": "...-",
+    "з": "--..", "и": "..", "й": ".---", "к": "-.-", "л": ".-..", "м": "--", "н": "-.",
+    "о": "---", "п": ".--.", "р": ".-.", "с": "...", "т": "-", "у": "..-", "ф": "..-.",
+    "х": "....", "ц": "-.-.", "ч": "---.", "ш": "----", "щ": "--.-", "ъ": "--.--",
+    "ы": "-.--", "ь": "-..-", "э": "..-..", "ю": "..--", "я": ".-.-",
+    # Latin
+    "a": ".-", "b": "-...", "c": "-.-.", "d": "-..", "e": ".", "f": "..-.", "g": "--.",
+    "h": "....", "i": "..", "j": ".---", "k": "-.-", "l": ".-..", "m": "--", "n": "-.",
+    "o": "---", "p": ".--.", "q": "--.-", "r": ".-.", "s": "...", "t": "-", "u": "..-",
+    "v": "...-", "w": ".--", "x": "-..-", "y": "-.--", "z": "--..",
+    "0": "-----", "1": ".----", "2": "..---", "3": "...--", "4": "....-",
+    "5": ".....", "6": "-....", "7": "--...", "8": "---..", "9": "----.",
+}
+MORSE_BACK = {}
+for _ch, _code in MORSE.items():
+    if _ch >= "а":  # Cyrillic wins for ambiguous codes (Russian bot)
+        MORSE_BACK[_code] = _ch
+for _ch, _code in MORSE.items():
+    if _ch < "а":
+        MORSE_BACK.setdefault(_code, _ch)
+
+
+def morse_encode(text):
+    words = []
+    for word in (text or "").split():
+        letters = [MORSE[ch] for ch in word.lower() if ch in MORSE]
+        if letters:
+            words.append(" ".join(letters))
+    return " / ".join(words)
+
+
+def morse_decode(text):
+    words = []
+    for word in (text or "").replace("|", "/").split("/"):
+        letters = []
+        for code in word.split():
+            ch = MORSE_BACK.get(code.replace("·", ".").replace("−", "-").replace("_", "-"))
+            if ch:
+                letters.append(ch)
+        if letters:
+            words.append("".join(letters))
+    return " ".join(words)
+
+
+ROMAN = [(1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"),
+         (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")]
+
+
+def roman_encode(n):
+    if not 1 <= n <= 3999:
+        return None
+    out = []
+    for val, sym in ROMAN:
+        while n >= val:
+            out.append(sym)
+            n -= val
+    return "".join(out)
+
+
+def roman_decode(text):
+    vals = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100, "D": 500, "M": 1000}
+    s = (text or "").strip().upper().replace("І", "I").replace("Х", "X")
+    if not s or any(c not in vals for c in s):
+        return None
+    total = 0
+    for i, ch in enumerate(s):
+        v = vals[ch]
+        total += -v if i + 1 < len(s) and v < vals[s[i + 1]] else v
+    return total
+
+
+def binary_encode(text):
+    return " ".join(format(b, "08b") for b in (text or "").encode("utf-8"))
+
+
+def binary_decode(text):
+    bits = "".join(c for c in (text or "") if c in "01")
+    if not bits or len(bits) % 8:
+        return None
+    try:
+        return bytes(int(bits[i:i + 8], 2) for i in range(0, len(bits), 8)).decode("utf-8")
+    except Exception:
+        return None
+
+
+LEET_MAP = {}
+for _c, _r in {"а": "4", "б": "6", "в": "b", "г": "r", "д": "g", "е": "3", "ж": "}|{",
+                "з": "3", "и": "u", "к": "k", "л": "l", "м": "m", "н": "n", "о": "0",
+                "п": "n", "р": "p", "с": "s", "т": "t", "у": "y", "ф": "f", "х": "x",
+                "ц": "u", "ч": "4", "ш": "w", "щ": "w", "ъ": "b", "ы": "bl", "ь": "b",
+                "э": "3", "ю": "io", "я": "9",
+                "a": "4", "b": "8", "c": "(", "e": "3", "g": "6", "h": "#", "i": "1",
+                "l": "1", "o": "0", "s": "5", "t": "7", "z": "2"}.items():
+    LEET_MAP[_c] = _r
+
+
+def leet_text(text):
+    return "".join(LEET_MAP.get(ch, ch) for ch in (text or ""))
+
+
+def mock_text(text):
+    out, i = [], 0
+    for ch in text or "":
+        if ch.isalpha():
+            out.append(ch.upper() if i % 2 else ch.lower())
+            i += 1
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def clap_text(text):
+    return " 👏 ".join((text or "").split())[:300]
+
+
+FLIP_MAP = {
+    "a": "ɐ", "b": "q", "c": "ɔ", "d": "p", "e": "ǝ", "f": "ɟ", "g": "ƃ", "h": "ɥ",
+    "i": "ᴉ", "j": "ɾ", "k": "ʞ", "l": "l", "m": "ɯ", "n": "u", "o": "o", "p": "d",
+    "q": "b", "r": "ɹ", "s": "s", "t": "ʇ", "u": "n", "v": "ʌ", "w": "ʍ", "x": "x",
+    "y": "ʎ", "z": "z", "а": "ɐ", "б": "q", "в": "ʎ", "г": "ɹ", "д": "v", "е": "ǝ",
+    "ж": "х", "з": "ε", "и": "и", "й": "й", "к": "ʞ", "л": "ʌ", "м": "w", "н": "н",
+    "о": "о", "п": "u", "р": "d", "с": "ɔ", "т": "ʇ", "у": "ʎ", "ф": "ф", "х": "х",
+    "ц": "ц", "ч": "ч", "ш": "ш", "щ": "щ", "ъ": "ъ", "ы": "ы", "ь": "ь", "э": "э",
+    "ю": "ю", "я": "ʁ",
+    "0": "0", "1": "Ɩ", "2": "ᄅ", "3": "Ɛ", "4": "ㄣ", "5": "ϛ", "6": "9", "7": "ㄥ",
+    "8": "8", "9": "6",
+}
+FLIP_MAP.update({k.upper(): v for k, v in list(FLIP_MAP.items()) if k.isalpha()})
+
+
+def flip_text(text):
+    return "".join(FLIP_MAP.get(ch, ch) for ch in reversed(text or ""))
+
+
+def spread_text(text):
+    return " ".join(ch for ch in (text or "") if not ch.isspace())[:300]
+
+
+CITY_TZ = {
+    "москва": ("Москва", 3), "мск": ("Москва", 3), "спб": ("Санкт-Петербург", 3),
+    "питер": ("Санкт-Петербург", 3), "казань": ("Казань", 3), "сочи": ("Сочи", 3),
+    "екатеринбург": ("Екатеринбург", 5), "новосибирск": ("Новосибирск", 7),
+    "владивосток": ("Владивосток", 10), "алматы": ("Алматы", 5),
+    "астана": ("Астана", 5), "ташкент": ("Ташкент", 5), "бишкек": ("Бишкек", 6),
+    "минск": ("Минск", 3), "киев": ("Киев", 2), "тбилиси": ("Тбилиси", 4),
+    "баку": ("Баку", 4), "дубай": ("Дубай", 4), "стамбул": ("Стамбул", 3),
+    "лондон": ("Лондон", 0), "париж": ("Париж", 1), "берлин": ("Берлин", 1),
+    "рим": ("Рим", 1), "мадрид": ("Мадрид", 1), "нью-йорк": ("Нью-Йорк", -5),
+    "вашингтон": ("Вашингтон", -5), "лос-анджелес": ("Лос-Анджелес", -8),
+    "сан-франциско": ("Сан-Франциско", -8), "дели": ("Дели", 5), "пекин": ("Пекин", 8),
+    "шанхай": ("Шанхай", 8), "токио": ("Токио", 9), "сеул": ("Сеул", 9),
+    "сингапур": ("Сингапур", 8), "джакарта": ("Джакарта", 7), "сидней": ("Сидней", 10),
+    "каир": ("Каир", 2),
+}
+
+
+def city_time(query):
+    info = CITY_TZ.get((query or "").strip().lower())
+    if not info:
+        return None
+    title, off = info
+    now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=off)))
+    sign = "+%d" % off if off >= 0 else "%d" % off
+    return "🕒 %s: <b>%s</b> (UTC%s)" % (title, now.strftime("%H:%M"), sign)
+
+
+# ---------------------------------------------------------------- quiz
+
+QUIZ_QUESTIONS = [
+    {"q": "Какая планета Солнечной системы самая большая?",
+     "options": ["Земля", "Юпитер", "Сатурн", "Нептун"], "a": 1,
+     "fact": "Юпитер больше всех планет вместе взятых."},
+    {"q": "Сколько байт в одном килобайте (по стандарту KiB)?",
+     "options": ["100", "1000", "1024", "2048"], "a": 2,
+     "fact": "1 КиБ = 2^10 = 1024 байта."},
+    {"q": "В каком году человек впервые полетел в космос?",
+     "options": ["1957", "1961", "1969", "1972"], "a": 1,
+     "fact": "Юрий Гагарин — 12 апреля 1961 года."},
+    {"q": "Какой океан самый большой?",
+     "options": ["Атлантический", "Индийский", "Тихий", "Северный Ледовитый"], "a": 2,
+     "fact": "Тихий океан занимает около трети поверхности Земли."},
+    {"q": "Из какого языка программирования вырос Telegram Bot API?",
+     "options": ["Python", "C++", "PHP", "JSON + HTTP"], "a": 3,
+     "fact": "Telegram Bot API — это просто HTTP-запросы с JSON."},
+    {"q": "Какое животное самое быстрое на суше?",
+     "options": ["Лев", "Гепард", "Лошадь", "Антилопа"], "a": 1,
+     "fact": "Гепард разгоняется до ~100 км/ч."},
+    {"q": "Сколько цветов в радуге традиционно выделяют?",
+     "options": ["5", "6", "7", "8"], "a": 2,
+     "fact": "В классической радуге выделяют 7 цветов."},
+    {"q": "Какой газ преобладает в атмосфере Земли?",
+     "options": ["Кислород", "Азот", "Углекислый газ", "Аргон"], "a": 1,
+     "fact": "Азота около 78%, кислорода — около 21%."},
+    {"q": "Кто написал «Войну и мир»?",
+     "options": ["Ф. Достоевский", "Л. Толстой", "А. Чехов", "И. Тургенев"], "a": 1,
+     "fact": "Лев Толстой писал роман с 1863 по 1869 год."},
+    {"q": "Сколько секунд в одном часе?",
+     "options": ["60", "600", "3600", "86400"], "a": 2,
+     "fact": "60 минут × 60 секунд = 3600 секунд."},
+    {"q": "Какая река самая длинная в России?",
+     "options": ["Волга", "Обь", "Лена", "Енисей"], "a": 2,
+     "fact": "Лена — около 4400 км."},
+    {"q": "Какой металл при комнатной температуре жидкий?",
+     "options": ["Свинец", "Ртуть", "Олово", "Цинк"], "a": 1,
+     "fact": "Ртуть плавится при −39 °C."},
+    {"q": "Что означает аббревиатура Wi-Fi?",
+     "options": ["Wireless Fidelity", "Всемирный интернет", "Wide Field", "Wifi ikke"],
+     "a": 0, "fact": "Термин придумали маркетологи как игру слов, технически это IEEE 802.11."},
+    {"q": "Какая страна самая большая по площади?",
+     "options": ["Канада", "Китай", "Россия", "США"], "a": 2,
+     "fact": "Россия — около 17,1 млн км²."},
+    {"q": "Сколько сторон у шестиугольника?",
+     "options": ["5", "6", "7", "8"], "a": 1,
+     "fact": "Гексагон — шесть сторон и шесть углов."},
+    {"q": "Какое время года наступает в Австралии в декабре?",
+     "options": ["Зима", "Весна", "Лето", "Осень"], "a": 2,
+     "fact": "Австралия в Южном полушарии, поэтому в декабре там лето."},
+    {"q": "Из чего состоит алмаз?",
+     "options": ["Из кремния", "Из углерода", "Из кварца", "Из железа"], "a": 1,
+     "fact": "Алмаз и графит — это разные формы углерода."},
+    {"q": "Какой язык программирования назван в честь комедийной группы?",
+     "options": ["Java", "Python", "Ruby", "Perl"], "a": 1,
+     "fact": "Python назван в честь комедийного шоу Monty Python."},
+    {"q": "Сколько граней у куба?",
+     "options": ["4", "6", "8", "12"], "a": 1,
+     "fact": "У куба 6 граней, 12 рёбер и 8 вершин."},
+    {"q": "Какая нота самая высокая по частоте?",
+     "options": ["До", "Фа", "Си", "Ми"], "a": 2,
+     "fact": "В пределах октавы «си» звучит выше всех."},
+]
+QUIZ_LETTERS = ["А", "Б", "В", "Г"]
+
+
+def quiz_question_text(item):
+    return ("🧠 <b>Викторина</b>\n\n%s\n\nВыбери ответ на кнопке 👇" %
+            html.escape(item["q"]))
+
+
+def quiz_question_keyboard(item):
+    return kb([[btn("%s) %s" % (QUIZ_LETTERS[i], opt), "quiz:%d" % i)]
+               for i, opt in enumerate(item["options"])])
+
+
+def quiz_result_text(item, chosen, who):
+    lines = ["🧠 <b>Викторина</b>", "", html.escape(item["q"]), ""]
+    for i, opt in enumerate(item["options"]):
+        mark = "✅" if i == item["a"] else ("❌" if i == chosen else "▫️")
+        lines.append("%s %s) %s" % (mark, QUIZ_LETTERS[i], html.escape(opt)))
+    lines.append("")
+    if chosen == item["a"]:
+        lines.append("🎉 <b>%s</b> ответил верно! +10 XP" % html.escape(who))
+    else:
+        lines.append("❌ <b>%s</b>, не угадал. Правильный ответ: <b>%s</b>" %
+                     (html.escape(who), html.escape(item["options"][item["a"]])))
+    if item.get("fact"):
+        lines.append("💡 %s" % html.escape(item["fact"]))
+    return "\n".join(lines)
+
+
+def start_quiz(chat_id, uid, business=None):
+    last = (quiz_state.get(chat_id) or {}).get("item")
+    pool = [q for q in QUIZ_QUESTIONS if q is not last] or QUIZ_QUESTIONS
+    item = random.choice(pool)
+    res = send_message(chat_id, quiz_question_text(item), quiz_question_keyboard(item),
+                        business=business)
+    quiz_state[chat_id] = {"item": item, "uid": uid, "answered": False,
+                             "msg_id": (res or {}).get("message_id")}
+    return True
+
+
 def fun_command(cmd, arg, text):
     """Simple chat commands shared by normal and business (secretary) chats."""
     rest = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+    if not arg and rest:
+        arg = rest.split()[0]  # works even when called without an explicit arg
     if cmd == "calc":
         if not rest:
             return "Напиши: <code>/calc 2+2*10</code>"
@@ -5256,6 +5548,52 @@ def fun_command(cmd, arg, text):
     if cmd == "reverse":
         rest = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
         return html.escape(rest[::-1]) if rest else "Напиши: <code>/reverse привет</code>"
+    if cmd == "morse":
+        code = morse_encode(rest)
+        return ("📡 <code>%s</code>" % html.escape(code)) if code else \
+            "Напиши: <code>/morse Привет</code> (точка, тире, пробел между буквами)"
+    if cmd in ("unmorse", "demorse"):
+        plain_text = morse_decode(rest)
+        return ("📡 %s" % html.escape(plain_text)) if plain_text else \
+            "Напиши: <code>/unmorse .... . .-.. .-.. ---</code>"
+    if cmd == "roman":
+        num = roman_encode(int(arg)) if arg.isdigit() else None
+        return ("🏛 %s = <b>%s</b>" % (arg, num)) if num else \
+            "Напиши число 1–3999: <code>/roman 2026</code>"
+    if cmd == "unroman":
+        num = roman_decode(arg)
+        return ("🏛 %s = <b>%d</b>" % (html.escape(arg.upper()), num)) if num else \
+            "Напиши римское число: <code>/unroman XXI</code>"
+    if cmd == "binary":
+        if not rest:
+            return "Напиши: <code>/binary Привет</code>"
+        return "💾 <code>%s</code>" % binary_encode(rest[:120])
+    if cmd in ("unbinary", "debinary"):
+        decoded = binary_decode(rest)
+        return ("💾 %s" % html.escape(decoded)) if decoded is not None else \
+            "Напиши двоичный код: <code>/unbinary 01001000 01101001</code>"
+    if cmd == "leet":
+        return ("😎 %s" % html.escape(leet_text(rest))) if rest else \
+            "Напиши: <code>/leet Привет</code>"
+    if cmd == "mock":
+        return ("🙃 %s" % html.escape(mock_text(rest))) if rest else \
+            "Напиши: <code>/mock Привет</code>"
+    if cmd == "clap":
+        return ("👏 %s" % html.escape(clap_text(rest))) if rest else \
+            "Напиши: <code>/clap Это отличная идея</code>"
+    if cmd == "flip":
+        return ("🙃 %s" % html.escape(flip_text(rest))) if rest else \
+            "Напиши: <code>/flip Привет</code>"
+    if cmd == "spread":
+        return ("🔤 %s" % html.escape(spread_text(rest))) if rest else \
+            "Напиши: <code>/spread Привет</code>"
+    if cmd == "md5":
+        return ("🔒 <code>%s</code>" % hashlib.md5(rest.encode()).hexdigest()) if rest else \
+            "Напиши: <code>/md5 текст</code>"
+    if cmd == "time":
+        ans = city_time(rest)
+        return ans if ans else ("🕒 Напиши город: <code>/time Москва</code>\nИзвестные: %s" %
+                                 ", ".join(sorted({v[0] for v in CITY_TZ.values()})))
     if cmd == "joke":
         return "😂 " + html.escape(random.choice(JOKES))
     if cmd == "fact":
@@ -5321,6 +5659,9 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
         return True
     if cmd == "daily":
         send_message(chat_id, daily_reply(chat_id, uid, name))
+        return True
+    if cmd in ("quiz", "viktorina", "викторина"):
+        start_quiz(chat_id, uid)
         return True
     if cmd == "guess":
         if arg.isdigit():
@@ -5529,12 +5870,25 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
     if cmd == "rules":
         send_message(chat_id, "📜 <b>Правила чата</b>\n%s" % html.escape(rules_map.get(chat_id) or "Не заданы."))
         return True
-    if cmd in ("links", "captcha", "setrules", "trigger", "autoantimute"):
+    if cmd in ("links", "captcha", "setrules", "trigger", "autoantimute", "welcome"):
         if is_private:
             send_message(chat_id, "🛠 Это для групп.")
             return True
         if not is_chat_admin(chat_id, uid):
             send_message(chat_id, "🛡 Только админ чата.")
+            return True
+        if cmd == "welcome":
+            content = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+            if content.lower() in ("off", "выкл", "0"):
+                welcome_map.pop(chat_id, None)
+                send_message(chat_id, "👋 Приветствие новичков выключено ❌")
+            elif content:
+                welcome_map[chat_id] = content[:500]
+                send_message(chat_id, "👋 Приветствие сохранено ✅ Пример как увидят новички:\n\n%s" %
+                             welcome_template_text(chat_id, {"first_name": "Новичок"}))
+            else:
+                send_message(chat_id, "Напиши: <code>/welcome Привет, {name}! Добро пожаловать в {chat}</code>"
+                                      "\nВыключить: <code>/welcome off</code>")
             return True
         if cmd == "autoantimute":
             if arg.lower() in ("off", "выкл", "0"):
@@ -6546,8 +6900,47 @@ def handle_callback(cq):
         send_message(chat_id, "✏️ Напиши текст для эффекта <b>%s</b> следующим сообщением (отмена: /cancel)." %
                      html.escape(eff))
         return
+    if data.startswith("quiz:"):
+        choice = data.split(":", 1)[1]
+        conn = cq.get("business_connection_id")
+        st = quiz_state.get(chat_id)
+        if choice == "next":
+            answer_callback(cb_id)
+            start_quiz(chat_id, uid, business=conn)
+            return
+        if not st:
+            answer_callback(cb_id, "Викторина уже закончилась. Новая: /quiz", alert=True)
+            return
+        if st.get("answered"):
+            answer_callback(cb_id, "Уже ответили ✅ Новая: /quiz", alert=True)
+            return
+        item = st["item"]
+        try:
+            idx = int(choice)
+        except ValueError:
+            idx = -1
+        if not 0 <= idx < len(item["options"]):
+            answer_callback(cb_id, "Нет такого варианта")
+            return
+        st["answered"] = True
+        correct = idx == item["a"]
+        if correct:
+            award_xp(chat_id, uid, name, 10, win=True, business=conn)
+        answer_callback(cb_id, "✅ Верно! +10 XP" if correct else
+                         "❌ Неверно. Правильный ответ: %s" % item["options"][item["a"]])
+        result_kb = kb([[btn("🔄 Ещё вопрос", "quiz:next")]])
+        if st.get("msg_id"):
+            edit_message(chat_id, st["msg_id"], quiz_result_text(item, idx, name),
+                         result_kb, business=conn)
+        else:
+            send_message(chat_id, quiz_result_text(item, idx, name), result_kb, business=conn)
+        return
     if data.startswith("fun:"):
         fcmd = data.split(":", 1)[1]
+        if fcmd == "quiz":
+            answer_callback(cb_id)
+            start_quiz(chat_id, uid, business=cq.get("business_connection_id"))
+            return
         if fcmd == "quest":
             answer_callback(cb_id)
             threading.Thread(target=process_quest_step,
@@ -7026,11 +7419,20 @@ BUSINESS_HELP = (
     "/mute 10 — ответь на сообщение: его сообщения удаляются\n"
     "/unmute /muted /antimuteme /matnice on|off\n"
     "/antimute on|off — возвращать только ваши удалённые сообщения в этой переписке\n"
+    "/quiz — викторина; /morse /roman /binary /leet /mock /clap /flip /spread /md5 /time — текст-трансформеры\n"
     "/s_m_e_r_t (или /с.м.е.р.т) — ☠️ С.М.Е.Р.Т.: абсолютная защита владельца; /s_m_e_r_t off — выключить\n"
     "/nuke ответом на сообщение — ядерка + супермут; обычный ответ владельца на сообщение собеседника — автоматически то же самое\n\n"
     "Игры с кнопками и модерация — в личке со мной (@MySuperGame2026_bot) или в группе.\n"
     "Отвечаю на команды владельца аккаунта или на команды вида <code>/ping@MySuperGame2026_bot</code>."
 )
+
+
+def welcome_template_text(chat_id, user):
+    tpl = welcome_map.get(chat_id)
+    if not tpl:
+        return None
+    return (tpl.replace("{name}", html.escape(user.get("first_name") or "друг"))
+            .replace("{chat}", html.escape((known_chats.get(chat_id) or {}).get("title") or "чат")))
 
 
 def handle_chat_member(cm):
@@ -7040,6 +7442,12 @@ def handle_chat_member(cm):
     old = cm.get("old_chat_member") or {}
     user = new.get("user") or {}
     uid = user.get("id")
+    if (old.get("status") not in ("member", "restricted", "administrator", "creator")
+            and new.get("status") in ("member", "restricted")
+            and not user.get("is_bot")):
+        wt = welcome_template_text(chat_id, user)
+        if wt:
+            send_message(chat_id, wt)
     if (chat_id in captcha_on and uid and uid != DEV_ID and not user.get("is_bot")
             and old.get("status") not in ("member", "restricted", "administrator", "creator")
             and new.get("status") in ("member", "restricted")):
@@ -7579,6 +7987,9 @@ def handle_business_message(msg):
             return
         worker = play_animation if cmd == "anim" else play_typing
         threading.Thread(target=worker, args=(chat_id, content[:120], conn), daemon=True).start()
+        return
+    if cmd in ("quiz", "viktorina", "викторина"):
+        start_quiz(chat_id, uid, business=conn)
         return
     reply = fun_command(cmd, arg, text)
     if reply:

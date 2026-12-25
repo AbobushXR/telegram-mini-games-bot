@@ -287,7 +287,7 @@ def test_tools():
     assert "fx:heart" in fx and "fxp:anim" in fx
     for cb in [b["callback_data"] for row in bot.fun_keyboard()["inline_keyboard"]
                for b in row if b["callback_data"].startswith("fun:")]:
-        if cb in ("fun:riddle", "fun:daily", "fun:quest"):  # handled by the callback itself
+        if cb in ("fun:riddle", "fun:daily", "fun:quest", "fun:quiz"):  # handled by the callback itself
             continue
         assert bot.fun_command(cb.split(":", 1)[1], "", ""), cb
     # pressing an effect button then sending text runs the effect once
@@ -710,6 +710,134 @@ def test_tts():
                                 "-c:a", "libmp3lame", out],
                                stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
                 assert proc.returncode == 0, preset
+
+
+def test_new_features():
+    # --- text transformers ---
+    code = bot.morse_encode("Привет мир")
+    assert code == ".--. .-. .. .-- . - / -- .. .-."
+    assert bot.morse_decode(code) == "привет мир"
+    assert bot.roman_encode(2026) == "MMXXVI" and bot.roman_encode(4) == "IV"
+    assert bot.roman_encode(0) is None and bot.roman_encode(4000) is None
+    assert bot.roman_decode("MMXXVI") == 2026 and bot.roman_decode("IX") == 9
+    assert bot.roman_decode("XYZ") is None
+    b = bot.binary_encode("Hi")
+    assert b == "01001000 01101001" and bot.binary_decode(b) == "Hi"
+    assert bot.binary_decode("0101") is None
+    assert bot.leet_text("привет") == "npub3t"
+    assert bot.mock_text("привет мир") == "пРиВеТ мИр"
+    assert bot.clap_text("это   отлично") == "это 👏 отлично"
+    assert bot.flip_text("abc") == "ɔqɐ"
+    assert bot.spread_text("да нет") == "д а н е т"
+    assert bot.fun_command("md5", "", "/md5 abc") == "🔒 <code>%s</code>" % \
+        __import__("hashlib").md5(b"abc").hexdigest()
+    assert "Москва" in bot.fun_command("time", "", "/time москва")
+    assert "Токио" in bot.fun_command("time", "", "/time Токио")
+    assert "Известные" in bot.fun_command("time", "", "/time Атлантида")
+    assert ".--." in bot.fun_command("morse", "", "/morse Привет")
+    assert "привет" in bot.fun_command("unmorse", "", "/unmorse " + bot.morse_encode("привет"))
+    assert "MMXXVI" in bot.fun_command("roman", "", "/roman 2026")
+    assert "2026" in bot.fun_command("unroman", "", "/unroman MMXXVI")
+    assert "01001000" in bot.fun_command("binary", "", "/binary H")
+    assert "H" in bot.fun_command("unbinary", "", "/unbinary 01001000")
+    assert "😎" in bot.fun_command("leet", "", "/leet привет")
+    assert "🙃" in bot.fun_command("mock", "", "/mock привет")
+    assert "👏" in bot.fun_command("clap", "", "/clap раз два")
+    assert "🙃" in bot.fun_command("flip", "", "/flip abc")
+    assert "🔤" in bot.fun_command("spread", "", "/spread аб")
+    assert bot.fun_command("morse", "", "/morse") and "Напиши" in bot.fun_command("morse", "", "/morse")
+
+    # --- quiz with inline buttons ---
+    bot.quiz_state.pop(7, None)
+    sent, edits = [], []
+    orig = (bot.send_message, bot.edit_message, bot.answer_callback, bot.award_xp, bot.api_call)
+    bot.send_message = lambda chat_id, text, kb=None, business=None: \
+        sent.append((text, kb)) or {"message_id": 77}
+    bot.edit_message = lambda chat_id, mid, text, kb=None, business=None: \
+        edits.append((mid, text, kb)) or True
+    bot.answer_callback = lambda cb_id, text=None, alert=False: True
+    xp_calls = []
+    bot.award_xp = lambda chat_id, uid, name, amount, win=False, business=None: \
+        xp_calls.append((uid, amount, win)) or []
+    bot.api_call = lambda *a, **k: {"message_id": 77}
+    try:
+        assert bot.start_quiz(7, 100)
+        item = bot.quiz_state[7]["item"]
+        assert len(item["options"]) == 4 and 0 <= item["a"] < 4
+        assert "quiz:" in str(sent[0][1]) and item["q"] in sent[0][0]
+        # wrong answer first: no XP, result shows the right answer
+        wrong = (item["a"] + 1) % 4
+        bot.handle_callback({"id": "cb", "data": "quiz:%d" % wrong,
+                              "from": {"id": 101, "first_name": "Bob"},
+                              "message": {"message_id": 77, "chat": {"id": 7, "type": "group"}}})
+        assert bot.quiz_state[7]["answered"] and not xp_calls
+        assert edits and "не угадал" in edits[-1][1] and "Ещё вопрос" in str(edits[-1][2])
+        # a second click after it's answered does nothing
+        bot.handle_callback({"id": "cb", "data": "quiz:%d" % item["a"],
+                              "from": {"id": 102, "first_name": "Eve"},
+                              "message": {"message_id": 77, "chat": {"id": 7, "type": "group"}}})
+        assert not xp_calls
+        # next question: correct answer gives +10 XP and a win
+        sent.clear()
+        bot.handle_callback({"id": "cb", "data": "quiz:next",
+                              "from": {"id": 100, "first_name": "Ann"},
+                              "message": {"message_id": 77, "chat": {"id": 7, "type": "group"}}})
+        item2 = bot.quiz_state[7]["item"]
+        assert item2 is not item and not bot.quiz_state[7]["answered"]
+        bot.handle_callback({"id": "cb", "data": "quiz:%d" % item2["a"],
+                              "from": {"id": 100, "first_name": "Ann"},
+                              "message": {"message_id": 77, "chat": {"id": 7, "type": "group"}}})
+        assert xp_calls == [(100, 10, True)]
+        assert "ответил верно" in edits[-1][1]
+        # fun:quiz button and /quiz command
+        sent.clear()
+        bot.handle_callback({"id": "cb", "data": "fun:quiz",
+                              "from": {"id": 100, "first_name": "Ann"},
+                              "message": {"message_id": 78, "chat": {"id": 7, "type": "group"}}})
+        assert sent and "Викторина" in sent[-1][0]
+        assert bot.handle_tool_command("quiz", "", "/quiz", {}, 7, 100, "Ann", False)
+    finally:
+        bot.send_message, bot.edit_message, bot.answer_callback, bot.award_xp, bot.api_call = orig
+        bot.quiz_state.pop(7, None)
+
+    # --- group welcome for newcomers ---
+    bot.welcome_map.pop(-6, None)
+    bot.captcha_on.discard(-6)
+    bot.known_chats[-6] = {"title": "Наш чат", "type": "supergroup", "ts": time.time()}
+    orig_s, orig_admin = bot.send_message, bot.is_chat_admin
+    sent = []
+    bot.send_message = lambda chat_id, text, kb=None, business=None: sent.append(text) or True
+    bot.is_chat_admin = lambda chat_id, uid: True
+    try:
+        assert bot.handle_tool_command("welcome", "Привет, {name}! Добро пожаловать в {chat}",
+                                        "/welcome Привет, {name}! Добро пожаловать в {chat}",
+                                        {}, -6, 5, "Admin", False)
+        assert bot.welcome_map[-6].startswith("Привет, {name}")
+        sent.clear()
+        bot.handle_chat_member({"chat": {"id": -6, "type": "supergroup"},
+                                 "old_chat_member": {"status": "left"},
+                                 "new_chat_member": {"status": "member",
+                                                      "user": {"id": 321, "first_name": "Новичок"}}})
+        assert sent and sent[0] == "Привет, Новичок! Добро пожаловать в Наш чат"
+        # leaving/updating an existing member does not re-welcome
+        sent.clear()
+        bot.handle_chat_member({"chat": {"id": -6, "type": "supergroup"},
+                                 "old_chat_member": {"status": "member"},
+                                 "new_chat_member": {"status": "member",
+                                 "user": {"id": 321, "first_name": "Новичок"}}})
+        assert not sent
+        assert bot.handle_tool_command("welcome", "off", "/welcome off", {}, -6, 5, "Admin", False)
+        assert -6 not in bot.welcome_map
+        sent.clear()
+        bot.handle_chat_member({"chat": {"id": -6, "type": "supergroup"},
+                                 "old_chat_member": {"status": "left"},
+                                 "new_chat_member": {"status": "member",
+                                                      "user": {"id": 322, "first_name": "Ещё"}}})
+        assert not sent
+    finally:
+        bot.send_message, bot.is_chat_admin = orig_s, orig_admin
+        bot.welcome_map.pop(-6, None)
+        bot.known_chats.pop(-6, None)
 
 
 def test_big_additions():
@@ -1745,6 +1873,7 @@ if __name__ == "__main__":
     test_shakalimg_buttons(); print("shakalimg buttons OK")
     test_audio_shakal(); print("audio shakal OK")
     test_button_mode(); print("button mode OK")
+    test_new_features(); print("new features OK")
     test_big_additions(); print("big additions OK")
     test_tts(); print("text-to-speech OK")
     test_whatsapp(); print("whatsapp adapter OK")
