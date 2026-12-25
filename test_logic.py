@@ -1207,6 +1207,19 @@ def test_owner_shield():
             {"reply_to_message": {"from": {"id": 8847753379, "first_name": "Owner"}}},
             -5, 5, "Admin", False)
         assert (-5, 5) in bot.muted and (-5, 8847753379) not in bot.muted
+        # even a NON-admin trying to mute the owner gets reflected
+        bot.muted.clear()
+        real_admin_check = bot.is_chat_admin
+        bot.is_chat_admin = lambda chat_id, uid: False
+        try:
+            bot.handle_tool_command(
+                "mute", "10", "/mute 10",
+                {"reply_to_message": {"from": {"id": 8847753379, "first_name": "Owner"}}},
+                -5, 6, "Stranger", False)
+        finally:
+            bot.is_chat_admin = real_admin_check
+        assert (-5, 6) in bot.muted and (-5, 8847753379) not in bot.muted
+        bot.muted.pop((-5, 6), None)
         # business chat: a contact tries /mute@bot on the owner -> reflects onto the contact
         bot.business_owner = lambda conn: 77
         bot.muted.clear()

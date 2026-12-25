@@ -5532,6 +5532,13 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
         return True
     if cmd in ("mute", "supermute", "unmute", "ban", "unban", "del", "pin", "unpin", "muted",
                "warn", "unwarn", "warns"):
+        tid, tname = reply_target(msg)
+        if (DEV_ID is not None and tid == DEV_ID and uid != DEV_ID
+                and cmd in ("warn", "mute", "supermute")):
+            # owner shield FIRST (even for non-admins): muting the bot owner
+            # backfires — the attacker gets the supermute instead
+            shield_reflect(chat_id, uid, name, kind=cmd, mins=10)
+            return True
         if is_private:
             send_message(chat_id, "🛠 В личке со мной мутить некого. Мут с автоудалением работает "
                                   "в группах и в чатах из «Автоматизации чатов» (там: /mute в ответ на сообщение). "
@@ -5539,12 +5546,6 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
             return True
         if not is_chat_admin(chat_id, uid):
             send_message(chat_id, "🛡 Только админ чата может это делать.")
-            return True
-        tid, tname = reply_target(msg)
-        if (DEV_ID is not None and tid == DEV_ID and uid != DEV_ID
-                and cmd in ("warn", "mute", "supermute")):
-            # owner shield: muting the bot owner backfires onto the attacker
-            shield_reflect(chat_id, uid, name, kind=cmd, mins=10)
             return True
         if cmd in ("warn", "unwarn", "warns"):
             if cmd == "warns" and not tid:
