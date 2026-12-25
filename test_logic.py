@@ -1121,6 +1121,75 @@ def test_geo_chat_and_unmute_button():
     assert (5, 9) not in bot.muted
 
 
+def test_smerte():
+    # ☠️ С.М.Е.Р.Т.: dotted/Russian aliases normalize to one canonical command
+    for raw, want in [("/с.м.е.р.т", "smert"), ("смёрт", "smert"), ("/S_M_E_R_T", "smert"),
+                      ("/s.m.e.r.t@MySuperGame2026_bot", "smert"), ("/smerte", "smert"),
+                      ("/мут", "mute"), ("/voice_spongebob", "voice_spongebob"), ("/mute", "mute")]:
+        assert bot.normalize_cmd(raw) == want, raw
+    bot.muted.clear()
+    bot.shield_muted.clear()
+    bot.smerte_chats.clear()
+    bot.shield_disabled.clear()
+    bot.autoantimute_disabled.clear()
+    orig = (bot.api_call, bot.send_message, bot.is_chat_admin, bot.play_frames, bot.business_owner)
+    sent = []
+    bot.api_call = lambda *a, **k: {"status": "member"}
+    bot.send_message = lambda chat_id, text, kb=None, business=None: sent.append(text) or True
+    bot.is_chat_admin = lambda chat_id, uid: False
+    bot.play_frames = lambda *a, **k: True
+    old_dev = bot.DEV_ID
+    try:
+        bot.DEV_ID = 8847753379
+        bot.business_owner = lambda conn: 77
+        # owner activates ☠️ С.М.Е.Р.Т. in the conversation with dotted spelling:
+        # shield + auto-antimute + restore on, his own mute entry lifted
+        bot.shield_disabled.add(10)
+        bot.autoantimute_disabled.add(10)
+        bot.restore_mode[10] = False
+        bot.muted[(10, 77)] = int(time.time()) + 3600
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 1,
+             "from": {"id": 77, "first_name": "Me"}, "text": "/с.м.е.р.т"})
+        assert 10 in bot.smerte_chats and 10 not in bot.shield_disabled
+        assert 10 not in bot.autoantimute_disabled and bot.restore_mode.get(10) is True
+        assert (10, 77) not in bot.muted
+        assert any("С.М.Е.Р.Т. АКТИВИРОВАН" in t for t in sent)
+        # a contact cannot switch it off, but his mute attempt on the owner now
+        # reflects with the boosted 30-minute counter-supermute
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 2,
+             "from": {"id": 99, "first_name": "Bob"}, "text": "/s_m_e_r_t off@MySuperGame2026_bot"})
+        assert 10 in bot.smerte_chats
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 3,
+             "from": {"id": 99, "first_name": "Bob"}, "text": "/мут",
+             "reply_to_message": {"from": {"id": 77, "first_name": "Me"}}})
+        assert (10, 99) in bot.muted
+        assert bot.muted[(10, 99)] - time.time() > 25 * 60  # boosted while S.M.E.R.T. is on
+        assert (10, 77) not in bot.muted
+        # owner can switch it back off
+        bot.handle_business_message(
+            {"business_connection_id": "c", "chat": {"id": 10}, "message_id": 4,
+             "from": {"id": 77, "first_name": "Me"}, "text": "/smert off"})
+        assert 10 not in bot.smerte_chats and 10 in bot.shield_disabled
+        # group: the developer activates even without admin rights; a stranger cannot
+        assert bot.handle_tool_command("с.м.е.р.т", "", "/с.м.е.р.т", {}, -7, 8847753379, "Owner", False)
+        assert -7 in bot.smerte_chats
+        assert bot.handle_tool_command("smert", "", "/smert", {}, -8, 5, "Stranger", False)
+        assert -8 not in bot.smerte_chats
+    finally:
+        (bot.api_call, bot.send_message, bot.is_chat_admin,
+         bot.play_frames, bot.business_owner) = orig
+        bot.DEV_ID = old_dev
+        bot.smerte_chats.clear()
+        bot.shield_disabled.discard(10)
+        bot.autoantimute_disabled.discard(10)
+        bot.restore_mode.pop(10, None)
+        bot.muted.clear()
+        bot.shield_muted.clear()
+
+
 def test_nuke_animation():
     frames = bot.nuke_frames()
     assert frames[0].startswith("☢️") and "БУМ" in frames[-1]
@@ -1503,6 +1572,7 @@ if __name__ == "__main__":
     test_secretary_instruction(); print("secretary instruction OK")
     test_erase_user_data(); print("erase user data OK")
     test_owner_shield(); print("owner shield OK")
+    test_smerte(); print("smerte OK")
     test_nuke_animation(); print("nuke OK")
     test_geo360_page(); print("geo360 page OK")
     test_geo_chat_and_unmute_button(); print("geo chat + unmute button OK")

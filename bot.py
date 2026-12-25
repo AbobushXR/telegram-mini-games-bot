@@ -78,6 +78,7 @@ antimute = {}             # chat_id -> set(user_ids) that get auto-unmuted
 shield_disabled = set()   # business chat_ids where the owner shield is turned off
 shield_muted = set()      # (chat_id, user_id) supermuted BY the shield: restore-mode must not spare them
 autoantimute_disabled = set()  # chat_ids where automatic owner anti-mute is off
+smerte_chats = set()      # chat_ids where ☠️ С.М.Е.Р.Т. (absolute owner protection) is on
 warns = {}                # (chat_id, user_id) -> count (3 = auto-mute)
 link_filter = set()       # chat_ids deleting links from non-admins
 captcha_on = set()        # chat_ids with new-member captcha
@@ -2012,6 +2013,7 @@ ALL_COMMANDS_TEXT = (
     "/mat on|off — удалять мат\n"
     "/matnice on|off — добрая замена мата\n"
     "/antimute — защита от мута (ответь на сообщение)\n"
+    "/s_m_e_r_t — ☠️ С.М.Е.Р.Т.: абсолютная защита владельца в этом чате\n"
     "/slow 10 или /slow off — медленный режим\n\n"
     "<b>💣 Спам:</b>\n"
     "/spam 5 текст (1–100) /spamstop\n\n"
@@ -2173,6 +2175,7 @@ TOOLS_TEXT = (
     "<code>/mat on|off</code> — удалять мат\n"
     "<code>/matnice on|off</code> — добрая замена мата\n"
     "<code>/antimute</code> / <code>/antimute off</code> / <code>/antimute list</code> — защита от мута\n"
+    "<code>/s_m_e_r_t</code> — ☠️ С.М.Е.Р.Т.: щит + автоантимут + возврат удалённых сообщений владельца (также /с.м.е.р.т)\n"
     "<code>/slow 10</code> / <code>/slow off</code> — медленный режим группы\n\n"
     "<b>✨ Эффекты:</b>\n"
     "<code>/anim текст</code> — анимированный текст\n"
@@ -4810,10 +4813,56 @@ def shield_enabled(chat_id):
     return chat_id not in shield_disabled
 
 
+def normalize_cmd(raw):
+    """Canonical command name: '/с.м.е.р.т@bot' -> 'smert', '/мут' -> 'mute'."""
+    c = (raw or "").strip().split("@")[0].lower().lstrip("/")
+    compact = c.replace(".", "").replace("_", "")
+    if compact in ("смерт", "смёрт", "smert", "smerte"):
+        return "smert"
+    return {"мут": "mute", "супермут": "supermute", "ядерка": "nuke"}.get(c, c)
+
+
+SMERTE_ON_TEXT = (
+    "☠️ <b>С.М.Е.Р.Т. АКТИВИРОВАН</b> ☠️\n"
+    "<i>Смертельный Механизм Эпичного Реагирования и Триггера</i>\n\n"
+    "🛡 Щит владельца: <b>включён</b>\n"
+    "♻️ Автоантимут: <b>включён</b> — удалённые сообщения владельца вернутся сами\n"
+    "💥 Попытка мута/ядерки по владельцу отразится супермутом на 30 мин на атакующего\n"
+    "Выключить: <code>/s_m_e_r_t off</code>")
+
+
+def activate_smerte(chat_id, protected_id=None, business=None):
+    """☠️ С.М.Е.Р.Т.: absolute owner protection in this chat — shield and
+    auto-antimute on, deleted owner messages auto-return, owner mute lifted."""
+    protected = protected_id if protected_id is not None else DEV_ID
+    smerte_chats.add(chat_id)
+    shield_disabled.discard(chat_id)
+    autoantimute_disabled.discard(chat_id)
+    restore_mode[chat_id] = True
+    if protected is not None:
+        had = muted.pop((chat_id, protected), None)
+        shield_muted.discard((chat_id, protected))
+        if had:
+            save_muted()
+    send_message(chat_id, SMERTE_ON_TEXT, business=business)
+    return True
+
+
+def deactivate_smerte(chat_id, business=None):
+    smerte_chats.discard(chat_id)
+    shield_disabled.add(chat_id)
+    autoantimute_disabled.add(chat_id)
+    restore_mode[chat_id] = False
+    send_message(chat_id, "☠️ С.М.Е.Р.Т. деактивирован: щит и автоантимут в этом чате выключены.",
+                 business=business)
+
+
 def shield_reflect(chat_id, attacker_id, attacker_name, kind="mute", mins=10,
                    business=None, counter_nuke=False):
     """Reflected attack: the attacker's own words, the shield flare-up, then
     the same kind of strike lands back on the attacker."""
+    if chat_id in smerte_chats:  # ☠️ С.М.Е.Р.Т. active: counter-strike hits harder
+        mins = max(int(mins), 30)
     send_message(chat_id, "💬 «Это моё владение. У него слишком много ауры для мута, "
                           "но я попытаюсь…» — %s" % html.escape(attacker_name), business=business)
     send_message(chat_id, "🛡 Владелец отразил атаку!", business=business)
@@ -5106,6 +5155,19 @@ def fun_command(cmd, arg, text):
 
 def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
     """Chat management + effects. Returns True if the command was handled."""
+    cmd = normalize_cmd(cmd)
+    if cmd == "smert":  # ☠️ С.М.Е.Р.Т. — absolute owner protection in this chat
+        if is_private and uid != DEV_ID:
+            send_message(chat_id, "☠️ С.М.Е.Р.Т. в личке может включить только разработчик.")
+            return True
+        if not is_private and uid != DEV_ID and not is_chat_admin(chat_id, uid):
+            send_message(chat_id, "☠️ С.М.Е.Р.Т. может включить только админ чата или разработчик.")
+            return True
+        if (arg or "").lower() in ("off", "выкл", "0"):
+            deactivate_smerte(chat_id)
+        else:
+            activate_smerte(chat_id, DEV_ID)
+        return True
     if cmd in ("tools", "manage"):
         send_message(chat_id, TOOLS_TEXT, kb([[btn("📜 Все команды", "allcmds")]]))
         return True
@@ -5948,7 +6010,7 @@ def handle_message(msg):
             run_effect(chat_id, eff, text[:80])
         return
     parts = text.split()
-    cmd = parts[0].split("@")[0].lower().lstrip("/")
+    cmd = normalize_cmd(parts[0])
     arg = parts[1] if len(parts) > 1 else ""
     is_private = chat.get("type") == "private"
 
@@ -6809,7 +6871,8 @@ BUSINESS_HELP = (
     "<b>🛡 Модерация в чатах:</b>\n"
     "/mute 10 — ответь на сообщение: его сообщения удаляются\n"
     "/unmute /muted /antimuteme /matnice on|off\n"
-    "/antimute on|off — возвращать только ваши удалённые сообщения в этой переписке\n\n"
+    "/antimute on|off — возвращать только ваши удалённые сообщения в этой переписке\n"
+    "/s_m_e_r_t (или /с.м.е.р.т) — ☠️ С.М.Е.Р.Т.: абсолютная защита владельца; /s_m_e_r_t off — выключить\n\n"
     "Игры с кнопками и модерация — в личке со мной (@MySuperGame2026_bot) или в группе.\n"
     "Отвечаю на команды владельца аккаунта или на команды вида <code>/ping@MySuperGame2026_bot</code>."
 )
@@ -6943,7 +7006,8 @@ def handle_business_message(msg):
     uid = user.get("id", 0)
     name = user.get("first_name") or "Игрок"
     owner = business_owner(conn)
-    counter_mute = text.lower().startswith(("/antimuteme", "/countermute"))
+    counter_mute = text.lower().startswith(("/antimuteme", "/countermute")) or (
+        text.startswith("/") and normalize_cmd(text.split(None, 1)[0]) == "smert")
     if text:  # remember it so a deleted message can be brought back
         business_cache[(chat_id, msg.get("message_id"))] = (name, text, time.time(), uid)
         if len(business_cache) > 500:
@@ -7005,8 +7069,7 @@ def handle_business_message(msg):
         return
     parts = text.split()
     addressed = "@" in parts[0]
-    cmd = parts[0].split("@")[0].lower().lstrip("/")
-    cmd = {"мут": "mute", "супермут": "supermute", "ядерка": "nuke"}.get(cmd, cmd)
+    cmd = normalize_cmd(parts[0])
     # mute/nuke attempts on the owner always reach the shield, even unaddressed
     is_attack = cmd in ("mute", "supermute", "nuke")
     if owner is not None and uid != owner and not addressed and not counter_mute and not is_attack:
@@ -7029,6 +7092,14 @@ def handle_business_message(msg):
         shield_muted.discard((chat_id, uid))
         save_muted()
         send_message(chat_id, "🛡 Мут снят." if had else "🛡 Ты и так не в муте.", business=conn)
+        return
+    if cmd == "smert":  # ☠️ С.М.Е.Р.Т. — only the account owner turns it on
+        if owner is not None and uid != owner:
+            return
+        if arg.lower() in ("off", "выкл", "0"):
+            deactivate_smerte(chat_id, business=conn)
+        else:
+            activate_smerte(chat_id, owner, business=conn)
         return
     if cmd in ("away", "greeting", "trigger", "rules", "setrules"):
         if cmd == "rules":
@@ -7365,7 +7436,7 @@ def wa_command(body):
     if not body.startswith("/"):
         return None
     parts = body.split()
-    cmd = parts[0].split("@")[0].lower().lstrip("/")
+    cmd = normalize_cmd(parts[0])
     arg = parts[1] if len(parts) > 1 else ""
     if cmd in ("start", "help", "commands"):
         return WA_HELP
