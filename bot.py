@@ -2011,7 +2011,7 @@ def menu_keyboard():
         [btn("⭕ Крестики-нолики", "game:ttt"), btn("🎮 Пакман", "game:pacman")],
         [btn("🔤 Виселица", "game:hangman"), btn("💣 Сапёр", "game:mines"), btn("2️⃣ 2048", "game:g2048")],
         [btn("🕵️ Шпион", "game:spyfall")],
-        [btn_url("🌍 360° Угадай страну", GEO360_URL)],
+        [btn("🌍 360° Угадай страну", "geostart")],
         [btn("── 3D игры ──", "noop")],
         [btn("🕹 3D Тоннель", "game:tunnel"), btn("🏎 3D Гонка", "game:race")],
         [btn("👁 3D Лабиринт", "game:maze3d")],
@@ -2679,8 +2679,10 @@ def encode_shakal(exe, inp, outp, level, simple=False):
 
 
 def send_media_file(chat_id, path, field, caption="", business=None,
-                    mime="video/mp4", filename="file.mp4", title=None):
-    """Multipart upload for sendVideo/sendAudio."""
+                    mime="video/mp4", filename="file.mp4", title=None, kb=None):
+    """Multipart upload for sendVideo/sendAudio/sendPhoto/etc.
+
+    Returns the new message_id on success, False on failure."""
     boundary = "----bot" + uuid.uuid4().hex
     parts = []
     fields = {"chat_id": str(chat_id)}
@@ -2690,6 +2692,8 @@ def send_media_file(chat_id, path, field, caption="", business=None,
         fields["title"] = title
     if business:
         fields["business_connection_id"] = business
+    if kb:
+        fields["reply_markup"] = json.dumps(kb)
     for k, v in fields.items():
         parts.append(("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n"
                       % (boundary, k, v)).encode())
@@ -2710,7 +2714,11 @@ def send_media_file(chat_id, path, field, caption="", business=None,
             ok = r.status == 200 and '"ok":true' in body.replace(" ", "")
             if not ok:
                 print("[media] %s rejected: %s" % (method, body[:400]))
-            return ok
+                return False
+            try:
+                return json.loads(body)["result"]["message_id"]
+            except Exception:
+                return True
     except urllib.error.HTTPError as e:
         try:
             detail = e.read().decode(errors="ignore")
@@ -3579,6 +3587,106 @@ def process_convert(chat_id, text, business=None):
     except Exception as e:
         print("[convert]", e)
         done("💱 Курсы временно недоступны.")
+
+
+GEO_LOCATIONS = [
+    {"img": "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/7c/Au_March%C3%A9_de_la_Butte%2C_Paris_April_2007.jpg/3840px-Au_March%C3%A9_de_la_Butte%2C_Paris_April_2007.jpg", "country": "Франция", "city": "Париж", "hint": "Рынок на холме Монмартр, французские вывески"},
+    {"img": "https://thumb.wikimedia.org/wikipedia/commons/thumb/8/89/360_degree_panorama_-_Shinjuku_busta_and_Shinjuku_station_south_Dec16_2020.jpeg/3840px-360_degree_panorama_-_Shinjuku_busta_and_Shinjuku_station_south_Dec16_2020.jpeg", "country": "Япония", "city": "Токио", "hint": "Станция Синдзюку, японские таблички"},
+    {"img": "https://thumb.wikimedia.org/wikipedia/commons/thumb/5/50/Alcazar_de_Toledo_y_Academia_de_Infanter%C3%ADa.jpg/3840px-Alcazar_de_Toledo_y_Academia_de_Infanter%C3%ADa.jpg", "country": "Испания", "city": "Толедо", "hint": "Крепость Алькасар в старом Толедо"},
+    {"img": "https://thumb.wikimedia.org/wikipedia/commons/thumb/6/64/Potsdamer_Platz%2C_Berlin%2C_360x180%2C_160403%2C_ako.jpg/3840px-Potsdamer_Platz%2C_Berlin%2C_360x180%2C_160403%2C_ako.jpg", "country": "Германия", "city": "Берлин", "hint": "Площадь Потсдам-платц в Берлине"},
+    {"img": "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/9e/Basel_Martinsgasse_Panorama.jpg/3840px-Basel_Martinsgasse_Panorama.jpg", "country": "Швейцария", "city": "Базель", "hint": "Узкая улочка Мартинсгассе в Базеле"},
+    {"img": "https://thumb.wikimedia.org/wikipedia/commons/thumb/6/6f/Kings_Cross_Railway_Station_Concourse_360x180%2C_London%2C_UK_-_Diliff.jpg/3840px-Kings_Cross_Railway_Station_Concourse_360x180%2C_London%2C_UK_-_Diliff.jpg", "country": "Великобритания", "city": "Лондон", "hint": "Станция Кингс-Кросс в Лондоне"},
+    {"img": "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/a3/St._Gertrude_Old_Church_%28Riga%29.jpg/3840px-St._Gertrude_Old_Church_%28Riga%29.jpg", "country": "Латвия", "city": "Рига", "hint": "Старая церковь Гертруды в Риге"},
+    {"img": "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/7d/Tallinn%2C_Estonia_%E2%80%93_Vanalinn%2C_Vene_%E2%80%93_2024-05-03_01.jpg/3840px-Tallinn%2C_Estonia_%E2%80%93_Vanalinn%2C_Vene_%E2%80%93_2024-05-03_01.jpg", "country": "Эстония", "city": "Таллин", "hint": "Старый город Таллина, улица Вене"},
+]
+GEO_COUNTRIES = [loc["country"] for loc in GEO_LOCATIONS] + ["США", "Италия", "Нидерланды", "Австрия"]
+geo_state = {}            # (chat_id, uid) -> {"order", "round", "score", "angle", "hint_used", "msg_id"}
+geo_pano_cache = {}       # img url -> local path
+
+
+def ensure_geo_pano(loc):
+    url = loc["img"].replace("/3840px-", "/2048px-")
+    if url in geo_pano_cache:
+        return geo_pano_cache[url]
+    path = os.path.join(tempfile.gettempdir(), "geo360_%d.jpg" % (zlib.crc32(url.encode()) & 0xffffffff))
+    if not os.path.exists(path):
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=120) as r, open(path, "wb") as f:
+            shutil.copyfileobj(r, f, 1024 * 256)
+    geo_pano_cache[url] = path
+    return path
+
+
+def geo_view_bytes(pano_path, angle):
+    """Crop a 90°x60° viewport from an equirectangular panorama (wraps around)."""
+    import io
+    from PIL import Image
+    img = Image.open(pano_path).convert("RGB")
+    W, H = img.size
+    cw, ch = max(1, W // 4), max(1, H // 3)
+    x0 = int(((angle % 360) / 360.0) * W)
+    y0 = max(0, (H - ch) // 2)
+    if x0 + cw <= W:
+        view = img.crop((x0, y0, x0 + cw, y0 + ch))
+    else:
+        view = Image.new("RGB", (cw, ch))
+        view.paste(img.crop((x0, y0, W, y0 + ch)), (0, 0))
+        view.paste(img.crop((0, y0, x0 + cw - W, y0 + ch)), (W - x0, 0))
+    out = io.BytesIO()
+    view.save(out, "JPEG", quality=82)
+    return out.getvalue()
+
+
+def geo_keyboard(state):
+    rows = [[btn("◀️ Крутить", "geo_rot:-45"), btn("🔄 Развернуть", "geo_rot:180"),
+             btn("Крутить ▶️", "geo_rot:45")]]
+    for i in range(0, len(GEO_COUNTRIES), 3):
+        rows.append([btn(c, "geo_guess:" + c) for c in GEO_COUNTRIES[i:i + 3]])
+    rows.append([btn("💡 Подсказка (-200)", "geo_hint")])
+    return kb(rows)
+
+
+def geo_send_current(chat_id, uid, business=None):
+    st = geo_state.get((chat_id, uid))
+    if not st:
+        return
+    loc = GEO_LOCATIONS[st["order"][st["round"]]]
+    try:
+        pano = ensure_geo_pano(loc)
+        data = geo_view_bytes(pano, st["angle"])
+    except Exception as e:
+        print("[geo360]", e)
+        send_message(chat_id, "🌍 Не смог загрузить панораму. Попробуй /geo360 ещё раз.", business=business)
+        return
+    if st.get("msg_id"):
+        if business:
+            api_call("deleteBusinessMessages",
+                     {"business_connection_id": business, "message_ids": [st["msg_id"]]})
+        else:
+            delete_message(chat_id, st["msg_id"])
+        st["msg_id"] = None
+    tmp = tempfile.mkdtemp(prefix="geo_")
+    try:
+        path = os.path.join(tmp, "view.jpg")
+        open(path, "wb").write(data)
+        caption = "🌍 Раунд %d/5 · Очки: %d\nКрути панораму кнопками и угадай страну 👇" % (
+            st["round"] + 1, st["score"])
+        mid = send_media_file(chat_id, path, "photo", caption=caption,
+                              business=business, mime="image/jpeg", filename="view.jpg",
+                              kb=geo_keyboard(st))
+        st["msg_id"] = mid if isinstance(mid, int) else None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def start_geo_game(chat_id, uid, business=None):
+    order = list(range(len(GEO_LOCATIONS)))
+    random.shuffle(order)
+    geo_state[(chat_id, uid)] = {"order": order[:5], "round": 0, "score": 0,
+                                 "angle": random.uniform(0, 360), "hint_used": False,
+                                 "msg_id": None}
+    threading.Thread(target=geo_send_current, args=(chat_id, uid, business),
+                     daemon=True).start()
 
 
 def process_ai_video(chat_id, msg, prompt, business=None):
@@ -4940,7 +5048,7 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
     if cmd == "convert":
         threading.Thread(target=process_convert, args=(chat_id, text), daemon=True).start()
         return True
-    if cmd == "geo360":
+    if cmd == "geo360web":
         if is_private:
             send_message(chat_id, "🌍 Нажми кнопку ниже — откроется 360° панорама. Крути её пальцем и угадай страну!",
                          kb={"keyboard": [[{"text": "🌍 Играть 360°",
@@ -4949,6 +5057,9 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
         else:
             send_message(chat_id, "🌍 360° «Угадай страну» — игра в отдельном экране:",
                          kb([[btn_url("🌍 Играть 360°", GEO360_URL)]]))
+        return True
+    if cmd == "geo360":  # in-chat version: rotate with buttons, no website
+        start_geo_game(chat_id, uid)
         return True
     if cmd == "poll":
         rest = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
@@ -5301,7 +5412,8 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
                         muted[key] = until
                         save_muted()
                     warns[key] = 0
-                    send_message(chat_id, "🚫 %s: 3/3 варна — мут на час." % html.escape(tname))
+                    send_message(chat_id, "🚫 %s: 3/3 варна — мут на час." % html.escape(tname),
+                                 kb=[[btn("🔊 Снять мут", "unmute:%d" % tid)]])
                 else:
                     send_message(chat_id, "⚠️ %s: 3/3 варна, но мут не выйдет (%s)." %
                                  (html.escape(tname), html.escape(prob)))
@@ -5338,7 +5450,8 @@ def handle_tool_command(cmd, arg, text, msg, chat_id, uid, name, is_private):
                 muted[(chat_id, tid)] = until
                 save_muted()
                 send_message(chat_id, "🤐 %s в муте на %d мин. Каждое сообщение удаляется." %
-                             (html.escape(tname), mins))
+                             (html.escape(tname), mins),
+                             kb=[[btn("🔊 Снять мут", "unmute:%d" % tid)]])
             else:
                 send_message(chat_id, "Не вышло: сделай бота админом с правом «Ограничивать участников».")
             return True
@@ -5874,6 +5987,79 @@ def handle_callback(cq):
         threading.Thread(target=process_quest_step,
                          args=(chat_id, st["story"], choice, cq.get("business_connection_id")),
                          daemon=True).start()
+        return
+    if data == "geostart":
+        answer_callback(cb_id)
+        start_geo_game(chat_id, uid, business=cq.get("business_connection_id"))
+        return
+    if data.startswith("geo_rot:"):
+        st = geo_state.get((chat_id, uid))
+        if not st:
+            answer_callback(cb_id, "Игра не активна. Начни: /geo360", alert=True)
+            return
+        try:
+            deg = int(float(data.split(":", 1)[1]))
+        except ValueError:
+            deg = 45
+        st["angle"] = (st["angle"] + deg) % 360
+        answer_callback(cb_id, "🔄")
+        threading.Thread(target=geo_send_current,
+                         args=(chat_id, uid, cq.get("business_connection_id")), daemon=True).start()
+        return
+    if data == "geo_hint":
+        st = geo_state.get((chat_id, uid))
+        if not st:
+            answer_callback(cb_id, "Игра не активна. Начни: /geo360", alert=True)
+            return
+        loc = GEO_LOCATIONS[st["order"][st["round"]]]
+        if not st.get("hint_used"):
+            st["hint_used"] = True
+            st["score"] = max(0, st["score"] - 200)
+        answer_callback(cb_id, "💡 " + loc["hint"], alert=True)
+        return
+    if data.startswith("geo_guess:"):
+        st = geo_state.get((chat_id, uid))
+        if not st:
+            answer_callback(cb_id, "Игра не активна. Начни: /geo360", alert=True)
+            return
+        guess = data.split(":", 1)[1]
+        loc = GEO_LOCATIONS[st["order"][st["round"]]]
+        correct = guess == loc["country"]
+        if correct:
+            st["score"] += 1000
+        reveal = ("🎉 Верно! Это %s, %s. +1000" % (loc["city"], loc["country"])) if correct else \
+                 ("❌ Не то. Это %s, %s." % (loc["city"], loc["country"]))
+        answer_callback(cb_id, reveal, alert=True)
+        st["round"] += 1
+        st["hint_used"] = False
+        st["angle"] = random.uniform(0, 360)
+        biz = cq.get("business_connection_id")
+        if st["round"] >= 5:
+            final = st["score"]
+            geo_state.pop((chat_id, uid), None)
+            send_message(chat_id, "🏁 Игра окончена! Твой счёт: %d\nЕщё раз: /geo360" % final,
+                         business=biz)
+        else:
+            threading.Thread(target=geo_send_current, args=(chat_id, uid, biz),
+                             daemon=True).start()
+        return
+    if data.startswith("unmute:"):
+        try:
+            target = int(data.split(":", 1)[1])
+        except ValueError:
+            return
+        biz = cq.get("business_connection_id")
+        allowed = (business_owner(biz) == uid) if biz else is_chat_admin(chat_id, uid)
+        if not allowed:
+            answer_callback(cb_id, "🛡 Снять мут может только админ/владелец", alert=True)
+            return
+        muted.pop((chat_id, target), None)
+        save_muted()
+        api_call("restrictChatMember", {"chat_id": chat_id, "user_id": target,
+                                        "permissions": FULL_PERMS})
+        answer_callback(cb_id, "🔊 Мут снят")
+        if msg.get("message_id"):
+            edit_message(chat_id, msg["message_id"], "🔊 Мут снят.", business=biz)
         return
     if data == "btnmode":
         if (msg.get("chat") or {}).get("type") != "private":
@@ -6731,7 +6917,7 @@ def handle_business_message(msg):
             muted[(chat_id, target)] = int(time.time()) + mins * 60
             save_muted()
             send_message(chat_id, "🤐 Мут на %d мин: его сообщения в этом чате будут удаляться." % mins,
-                         business=conn)
+                         kb=[[btn("🔊 Снять мут", "unmute:%d" % target)]], business=conn)
         else:
             muted.pop((chat_id, target), None)
             save_muted()
@@ -6800,9 +6986,12 @@ def handle_business_message(msg):
             fn = process_ai_image if cmd in ("aiimage", "aipic") else process_ai
             threading.Thread(target=fn, args=(chat_id, content[:2000], conn), daemon=True).start()
         return
-    if cmd == "geo360":
+    if cmd == "geo360web":
         send_message(chat_id, "🌍 360° «Угадай страну» — игра в отдельном экране:",
                      kb([[btn_url("🌍 Играть 360°", GEO360_URL)]]), business=conn)
+        return
+    if cmd == "geo360":  # in-chat version
+        start_geo_game(chat_id, uid, business=conn)
         return
     if cmd in ("aivideo", "videogen", "genvideo"):
         if not attached_photo(msg):

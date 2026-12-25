@@ -1065,8 +1065,60 @@ def test_geo360_page():
     assert "pannellum.viewer" in bot.GEO360_HTML
     for c in ("Франция", "Япония", "Германия", "Эстония"):
         assert c in bot.GEO360_HTML
-    urls = [b.get("url") for row in bot.menu_keyboard()["inline_keyboard"] for b in row]
-    assert bot.GEO360_URL in urls
+    cbs = [b.get("callback_data") for row in bot.menu_keyboard()["inline_keyboard"] for b in row]
+    assert "geostart" in cbs  # in-chat game from the menu button
+
+
+def test_geo_chat_and_unmute_button():
+    import io as _io
+    import tempfile as _tf
+    from PIL import Image
+    # viewport crop wraps around the panorama edges
+    pano = _tf.mktemp(suffix=".jpg")
+    Image.new("RGB", (3600, 1800), (30, 120, 200)).save(pano, "JPEG")
+    view = bot.geo_view_bytes(pano, 350)
+    from PIL import Image as _Img
+    assert _Img.open(_io.BytesIO(view)).size == (900, 600)
+    # sending the current view attaches rotate + country buttons and tracks the message
+    sent = []
+    orig = (bot.ensure_geo_pano, bot.send_media_file, bot.delete_message)
+    bot.ensure_geo_pano = lambda loc: pano
+    bot.send_media_file = lambda chat_id, path, field, **k: sent.append(k) or 55
+    bot.delete_message = lambda *a, **k: True
+    bot.geo_state[(5, 1)] = {"order": [0, 1, 2, 3, 4], "round": 0, "score": 0,
+                             "angle": 10, "hint_used": False, "msg_id": None}
+    try:
+        bot.geo_send_current(5, 1)
+        assert bot.geo_state[(5, 1)]["msg_id"] == 55
+        kb_text = str(sent[0].get("kb") or "")
+        assert "geo_guess:Франция" in kb_text and "geo_rot:-45" in kb_text
+        # guessing right advances the round and scores
+        calls = []
+        orig_send_now = bot.geo_send_current
+        bot.geo_send_current = lambda *a, **k: calls.append((a, k)) or True
+        try:
+            bot.handle_callback({"id": "cb", "data": "geo_guess:Франция",
+                                 "from": {"id": 1, "first_name": "Ann"},
+                                 "message": {"message_id": 9, "chat": {"id": 5, "type": "private"}}})
+            time.sleep(0.3)
+        finally:
+            bot.geo_send_current = orig_send_now
+        assert bot.geo_state[(5, 1)]["score"] == 1000 and bot.geo_state[(5, 1)]["round"] == 1 and calls
+    finally:
+        bot.ensure_geo_pano, bot.send_media_file, bot.delete_message = orig
+        bot.geo_state.pop((5, 1), None)
+    # unmute button: only an admin/owner can lift the mute
+    bot.muted[(5, 9)] = time.time() + 600
+    orig_api, orig_admin, orig_edit = bot.api_call, bot.is_chat_admin, bot.edit_message
+    bot.api_call = lambda *a, **k: True
+    bot.is_chat_admin = lambda chat_id, uid: True
+    bot.edit_message = lambda *a, **k: True
+    try:
+        bot.handle_callback({"id": "cb", "data": "unmute:9", "from": {"id": 1, "first_name": "Admin"},
+                             "message": {"message_id": 3, "chat": {"id": 5, "type": "supergroup"}}})
+    finally:
+        bot.api_call, bot.is_chat_admin, bot.edit_message = orig_api, orig_admin, orig_edit
+    assert (5, 9) not in bot.muted
 
 
 def test_secretary_instruction():
@@ -1243,6 +1295,7 @@ if __name__ == "__main__":
     test_connect_group(); print("connect to group OK")
     test_secretary_instruction(); print("secretary instruction OK")
     test_geo360_page(); print("geo360 page OK")
+    test_geo_chat_and_unmute_button(); print("geo chat + unmute button OK")
     test_spy_quest_convert(); print("spyfall + quest + convert OK")
     test_mcfont(); print("mcfont OK")
     test_blocktext(); print("blocktext OK")
