@@ -2376,6 +2376,8 @@ def reply_target(msg):
 def is_chat_admin(chat_id, uid):
     if chat_id > 0:  # private chat: you own it
         return True
+    if uid == DEV_ID:  # bot owner is always admin (creator) of its chats
+        return True
     if uid == 1087968824:  # anonymous admin of this group
         return True
     m = api_call("getChatMember", {"chat_id": chat_id, "user_id": uid})
@@ -7156,6 +7158,11 @@ def handle_callback(cq):
     if chat_id is None:
         answer_callback(cb_id)
         return
+    # same remap as handle_message: owner posting anonymously arrives as 1087968824
+    if uid == 1087968824 and anonymous_is_owner(chat_id):
+        uid = DEV_ID
+        if name and not name.startswith("👑"):
+            name = "👑 Владелец"
 
     if data == "noop":
         answer_callback(cb_id)
