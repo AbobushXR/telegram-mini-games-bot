@@ -2343,9 +2343,31 @@ FULL_PERMS = {"can_send_messages": True, "can_send_media_messages": True,
               "can_add_web_page_previews": True, "can_invite_users": True}
 
 
+_anon_owner_cache = {}  # chat_id -> (bool, expires_at)
+
+
+def anonymous_is_owner(chat_id):
+    """True when this chat's creator is the bot owner posting anonymously."""
+    if not DEV_ID or not chat_id or chat_id > 0:
+        return False
+    cached = _anon_owner_cache.get(chat_id)
+    if cached and cached[1] > time.time():
+        return cached[0]
+    res = False
+    for a in api_call("getChatAdministrators", {"chat_id": chat_id}) or []:
+        if (a.get("status") == "creator" and a.get("is_anonymous")
+                and (a.get("user") or {}).get("id") == DEV_ID):
+            res = True
+            break
+    _anon_owner_cache[chat_id] = (res, time.time() + 300)
+    return res
+
+
 def reply_target(msg):
     rt = msg.get("reply_to_message") or {}
     who = rt.get("from") or {}
+    if who.get("id") == 1087968824 and anonymous_is_owner((msg.get("chat") or {}).get("id")):
+        return DEV_ID, "👑 Владелец"
     if who.get("username"):
         return who.get("id"), "@" + who["username"]
     return who.get("id"), (who.get("first_name") or "пользователь")
@@ -2353,6 +2375,8 @@ def reply_target(msg):
 
 def is_chat_admin(chat_id, uid):
     if chat_id > 0:  # private chat: you own it
+        return True
+    if uid == 1087968824:  # anonymous admin of this group
         return True
     m = api_call("getChatMember", {"chat_id": chat_id, "user_id": uid})
     return bool(m) and m.get("status") in ("administrator", "creator")
@@ -6900,6 +6924,12 @@ def handle_message(msg):
     user = msg.get("from", {})
     uid = user.get("id", 0)
     name = user.get("first_name") or "Игрок"
+
+    # Telegram sends owner-as-anonymous-admin messages with from=GroupAnonymousBot (1087968824).
+    # Remap to real owner id so DEV_ID-based protection and admin checks work correctly.
+    if uid == 1087968824 and anonymous_is_owner(chat_id):
+        uid = DEV_ID
+        name = "👑 Владелец"
     record_id(chat_id, msg.get("message_id"))
     remember_media(chat_id, msg)
     if chat_id:
@@ -9013,7 +9043,8 @@ def main():
                            {"offset": offset, "timeout": 30,
                             "allowed_updates": ["message", "edited_message", "callback_query",
                                                 "business_connection", "business_message",
-                                                "deleted_business_messages", "chat_member"]},
+                                                "deleted_business_messages", "chat_member",
+                                                "channel_post", "edited_channel_post"]},
                            timeout=40)
             if res is None or res is False:  # network/API down: back off
                 time.sleep(2)
@@ -9022,6 +9053,10 @@ def main():
                 try:
                     if "message" in upd:
                         handle_message(upd["message"])
+                    elif "channel_post" in upd:
+                        cp = upd["channel_post"]
+                        if cp.get("from"):
+                            handle_message(cp)
                     elif "callback_query" in upd:
                         handle_callback(upd["callback_query"])
                     elif "edited_message" in upd:

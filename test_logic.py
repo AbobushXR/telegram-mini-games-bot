@@ -2310,7 +2310,36 @@ def test_duel():
     assert 111 not in bot.sessions and 222 not in bot.sessions
 
 
+def test_anonymous_owner():
+    orig = (bot.api_call, bot.send_message, bot.is_chat_admin)
+    sent = []
+    def fake_api(method, payload=None, *a, **k):
+        if method == "getChatAdministrators":
+            if (payload or {}).get("chat_id") == -1005922464132:
+                return [{"status": "creator", "is_anonymous": True,
+                         "user": {"id": 8847753379}}]
+            return [{"status": "creator", "is_anonymous": False, "user": {"id": 1}}]
+        return {"status": "administrator"}
+    bot.api_call = fake_api
+    bot.send_message = lambda chat_id, text, kb=None, business=None: sent.append(text) or True
+    old_dev = bot.DEV_ID
+    bot._anon_owner_cache.clear()
+    try:
+        bot.DEV_ID = 8847753379
+        assert bot.anonymous_is_owner(-1005922464132) is True
+        assert bot.anonymous_is_owner(-999) is False
+        tid, _ = bot.reply_target({"chat": {"id": -1005922464132},
+                                   "reply_to_message": {"from": {"id": 1087968824}}})
+        assert tid == 8847753379, tid
+        assert bot.is_chat_admin(-1005922464132, 1087968824) is True
+    finally:
+        bot.api_call, bot.send_message, bot.is_chat_admin = orig
+        bot.DEV_ID = old_dev
+        bot._anon_owner_cache.clear()
+
+
 if __name__ == "__main__":
+    test_anonymous_owner(); print("anonymous owner OK")
     test_maze(); print("maze OK")
     test_tunnel_collision(); print("tunnel 3D OK")
     test_race(); print("race 3D OK")
